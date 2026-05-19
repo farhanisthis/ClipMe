@@ -60,7 +60,7 @@ const Footer = React.forwardRef<HTMLElement, FooterProps>(
                 <li>Cross-platform support</li>
                 <li>Real-time synchronization</li>
                 <li>Secure room codes</li>
-                <li>QR code scanning</li>
+
               </ul>
             </div>
 

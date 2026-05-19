@@ -28,7 +28,6 @@ interface CreateRoomModalProps {
   isOpen: boolean;
   onClose: () => void;
   onRoomCreated: (roomTag: string) => void;
-  currentUser?: { id: string; username: string } | null;
 }
 
 interface RoomData {
@@ -42,7 +41,6 @@ export default function CreateRoomModal({
   isOpen,
   onClose,
   onRoomCreated,
-  currentUser,
 }: CreateRoomModalProps) {
   const [formData, setFormData] = useState<RoomData>({
     tag: "",
@@ -157,12 +155,6 @@ export default function CreateRoomModal({
             <CardTitle className="text-lg text-center text-gray-700 dark:text-gray-300">
               Room Configuration
             </CardTitle>
-            {currentUser && (
-              <p className="text-sm text-gray-600 dark:text-gray-400 text-center">
-                Creating as:{" "}
-                <span className="font-medium">{currentUser.username}</span>
-              </p>
-            )}
           </CardHeader>
           <CardContent className="px-0">
             <form onSubmit={handleSubmit} className="space-y-4">
@@ -330,7 +322,7 @@ export default function CreateRoomModal({
             <li>• Real-time content synchronization</li>
             <li>• File sharing and management</li>
             <li>
-              • Persistent storage - content remains until manually deleted
+              • Temporary storage - content is auto-deleted after 15 minutes
             </li>
             {formData.isLocked && (
               <li>• Password protection for secure access</li>

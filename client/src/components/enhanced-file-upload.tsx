@@ -589,7 +589,7 @@ export default function EnhancedFileUpload({
             <span>File Upload</span>
           </CardTitle>
           <p className="text-sm text-slate-600 dark:text-slate-300 mt-1 font-medium">
-            Upload files up to 1GB - stored persistently
+            Upload files up to 1GB - temporary storage (15 mins)
           </p>
         </CardHeader>
         <CardContent className="p-4 sm:p-6 lg:p-8">
@@ -728,7 +728,7 @@ export default function EnhancedFileUpload({
             )}
           </CardTitle>
           <p className="text-sm text-slate-600 dark:text-slate-300 mt-1 font-medium">
-            Manage and download files - stored persistently
+            Manage and download files - temporary storage (15 mins)
           </p>
         </CardHeader>
         <CardContent className="p-4 sm:p-6 lg:p-8">

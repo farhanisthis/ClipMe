@@ -1,6 +1,4 @@
 import {
-  type User,
-  type InsertUser,
   type Clipboard,
   type InsertClipboard,
   type Room,
@@ -15,6 +13,9 @@ import type { Request } from "express";
 import bcrypt from "bcryptjs";
 
 // File metadata interface
+// 15 minutes in milliseconds
+export const CONTENT_TTL_MS = 15 * 60 * 1000;
+
 export interface FileMetadata {
   id: string;
   tag: string;
@@ -23,6 +24,7 @@ export interface FileMetadata {
   size: number;
   buffer: Buffer;
   uploadedAt: Date;
+  expiresAt: Date;
 }
 
 // Multiple files metadata interface
@@ -35,19 +37,11 @@ export interface RoomFiles {
 }
 
 export interface IStorage {
-  getUser(id: string): Promise<User | undefined>;
-  getUserByUsername(username: string): Promise<User | undefined>;
-  createUser(user: InsertUser): Promise<User>;
-  getClipboard(tag: string): Promise<Clipboard | undefined>;
-  createOrUpdateClipboard(clipboard: InsertClipboard): Promise<Clipboard>;
-  deleteClipboard(tag: string): Promise<void>;
-  // Room management methods
   getRoom(tag: string): Promise<Room | undefined>;
   createRoom(room: InsertRoom): Promise<Room>;
   deleteRoom(tag: string): Promise<void>;
   validateRoomPassword(tag: string, password: string): Promise<boolean>;
-  getUserRooms(userId: string): Promise<Room[]>;
-  renameRoom(oldTag: string, newTag: string, userId: string): Promise<Room>;
+  renameRoom(oldTag: string, newTag: string): Promise<Room>;
   // File storage methods
   storeFile(tag: string, file: any): Promise<FileMetadata>;
   getFile(tag: string): Promise<FileMetadata | undefined>;
@@ -56,23 +50,24 @@ export interface IStorage {
   deleteFileById(tag: string, fileId: string): Promise<void>;
   // Notification methods
   createNotification(notification: InsertNotification): Promise<Notification>;
-  getNotifications(tag: string, userId?: string): Promise<Notification[]>;
+  getNotifications(tag: string): Promise<Notification[]>;
   // Presence methods
   updatePresence(presence: InsertPresence): Promise<Presence>;
   getPresence(tag: string): Promise<Presence[]>;
+  // Cleanup methods
+  cleanup(): void;
+  destroy(): void;
 }
 
 export class MemStorage implements IStorage {
   async renameRoom(
     oldTag: string,
-    newTag: string,
-    userId: string
+    newTag: string
   ): Promise<Room> {
     const oldRoomTag = oldTag.toUpperCase();
     const newRoomTag = newTag.toUpperCase();
     const room = this.rooms.get(oldRoomTag);
     if (!room) throw new Error("Room not found");
-    if (room.createdBy !== userId) throw new Error("Unauthorized");
     if (this.rooms.has(newRoomTag)) throw new Error("New tag already exists");
     // Remove old room, create new with same data but new tag
     this.rooms.delete(oldRoomTag);
@@ -80,7 +75,6 @@ export class MemStorage implements IStorage {
     this.rooms.set(newRoomTag, renamedRoom);
     return renamedRoom;
   }
-  private users: Map<string, User>;
   private clipboards: Map<string, Clipboard>;
   private files: Map<string, FileMetadata[]>; // Changed to store arrays of files
   private rooms: Map<string, Room>;
@@ -88,37 +82,11 @@ export class MemStorage implements IStorage {
   private presence: Map<string, Presence[]>;
 
   constructor() {
-    this.users = new Map();
     this.clipboards = new Map();
     this.files = new Map();
     this.rooms = new Map();
     this.notifications = new Map();
     this.presence = new Map();
-  }
-
-  async getUser(id: string): Promise<User | undefined> {
-    return this.users.get(id);
-  }
-
-  async getUserByUsername(username: string): Promise<User | undefined> {
-    return Array.from(this.users.values()).find(
-      (user) => user.username === username
-    );
-  }
-
-  async createUser(insertUser: InsertUser): Promise<User> {
-    const id = randomUUID();
-    const hashedPassword = await bcrypt.hash(insertUser.password, 10);
-    const user: User = {
-      id,
-      username: insertUser.username,
-      password: hashedPassword,
-      avatar: insertUser.avatar || null,
-      createdAt: new Date(),
-      lastActive: null,
-    };
-    this.users.set(id, user);
-    return user;
   }
 
   async getClipboard(tag: string): Promise<Clipboard | undefined> {
@@ -134,11 +102,10 @@ export class MemStorage implements IStorage {
       tag: insertClipboard.tag,
       content: insertClipboard.content,
       updatedAt: new Date(),
-      userId: insertClipboard.userId || null,
-      expiresAt: null, // Content persists indefinitely
+      expiresAt: new Date(Date.now() + CONTENT_TTL_MS),
     };
     this.clipboards.set(insertClipboard.tag, clipboard);
-    console.log(`📋 Content saved for room ${insertClipboard.tag}`);
+    console.log(`📋 Content saved for room ${insertClipboard.tag} (expires in 15 min)`);
     return clipboard;
   }
 
@@ -168,7 +135,6 @@ export class MemStorage implements IStorage {
         insertRoom.expiresAt || new Date(Date.now() + 24 * 60 * 60 * 1000), // 24 hours default
       isLocked: insertRoom.isLocked || false,
       maxUsers: insertRoom.maxUsers || 10,
-      createdBy: insertRoom.createdBy || null,
       createdAt: new Date(),
     };
 
@@ -197,27 +163,6 @@ export class MemStorage implements IStorage {
     return bcrypt.compare(password, room.password);
   }
 
-  async getUserRooms(userId: string): Promise<Room[]> {
-    return Array.from(this.rooms.values()).filter(
-      (room) => room.createdBy === userId
-    );
-  }
-
-  // Get clipboard history for a user in a room
-  async getClipboardHistoryByUser(
-    tag: string,
-    userId: string
-  ): Promise<Clipboard[]> {
-    // In-memory: just return the current clipboard if userId matches
-    // For production: query DB for all clipboard entries for this user and tag
-    const result: Clipboard[] = [];
-    const clipboard = this.clipboards.get(tag);
-    if (clipboard && clipboard.userId === userId) {
-      result.push(clipboard);
-    }
-    return result;
-  }
-
   // Notification methods
   async createNotification(
     insertNotification: InsertNotification
@@ -225,7 +170,6 @@ export class MemStorage implements IStorage {
     const notification: Notification = {
       id: randomUUID(),
       tag: insertNotification.tag || null,
-      userId: insertNotification.userId || null,
       type: insertNotification.type || null,
       message: insertNotification.message || null,
       createdAt: new Date(),
@@ -241,15 +185,11 @@ export class MemStorage implements IStorage {
   }
 
   async getNotifications(
-    tag: string,
-    userId?: string
+    tag: string
   ): Promise<Notification[]> {
     const roomTag = tag.toUpperCase();
     const notifications = this.notifications.get(roomTag) || [];
 
-    if (userId) {
-      return notifications.filter((n) => n.userId === userId);
-    }
     return notifications;
   }
 
@@ -258,7 +198,6 @@ export class MemStorage implements IStorage {
     const presence: Presence = {
       id: randomUUID(),
       tag: insertPresence.tag || null,
-      userId: insertPresence.userId || null,
       online: insertPresence.online || true,
       lastActive: new Date(),
     };
@@ -266,15 +205,8 @@ export class MemStorage implements IStorage {
     const roomTag = insertPresence.tag?.toUpperCase() || "global";
     const presenceList = this.presence.get(roomTag) || [];
 
-    // Update existing presence or add new one
-    const existingIndex = presenceList.findIndex(
-      (p) => p.userId === presence.userId
-    );
-    if (existingIndex >= 0) {
-      presenceList[existingIndex] = presence;
-    } else {
-      presenceList.push(presence);
-    }
+    // Add new one since userId is removed, we'd need some session id to track individuals. For now just push.
+    presenceList.push(presence);
 
     this.presence.set(roomTag, presenceList);
     return presence;
@@ -295,6 +227,7 @@ export class MemStorage implements IStorage {
       size: file.size,
       buffer: file.buffer,
       uploadedAt: new Date(),
+      expiresAt: new Date(Date.now() + CONTENT_TTL_MS),
     };
 
     const roomTag = tag.toUpperCase();
@@ -303,7 +236,7 @@ export class MemStorage implements IStorage {
     this.files.set(roomTag, existingFiles);
 
     console.log(
-      `📁 File "${file.originalname}" uploaded for room ${roomTag} (${existingFiles.length} total files)`
+      `📁 File "${file.originalname}" uploaded for room ${roomTag} (expires in 15 min, ${existingFiles.length} total files)`
     );
     return fileMetadata;
   }
@@ -334,6 +267,47 @@ export class MemStorage implements IStorage {
         console.log(`🗑️  Deleted file ${fileId} from room ${roomTag}`);
       }
     }
+  }
+
+  cleanup(): void {
+    const now = Date.now();
+    let clipboardsRemoved = 0;
+    let filesRemoved = 0;
+
+    // Clean expired clipboards
+    this.clipboards.forEach((clipboard, tag) => {
+      if (clipboard.expiresAt && clipboard.expiresAt.getTime() <= now) {
+        this.clipboards.delete(tag);
+        clipboardsRemoved++;
+      }
+    });
+
+    // Clean expired files
+    this.files.forEach((files, tag) => {
+      const remaining = files.filter((f) => f.expiresAt.getTime() > now);
+      const removed = files.length - remaining.length;
+      filesRemoved += removed;
+      if (remaining.length === 0) {
+        this.files.delete(tag);
+      } else if (removed > 0) {
+        this.files.set(tag, remaining);
+      }
+    });
+
+    if (clipboardsRemoved > 0 || filesRemoved > 0) {
+      console.log(
+        `🧹 Cleanup: removed ${clipboardsRemoved} expired clipboard(s), ${filesRemoved} expired file(s)`
+      );
+    }
+  }
+
+  destroy(): void {
+    this.clipboards.clear();
+    this.files.clear();
+    this.rooms.clear();
+    this.notifications.clear();
+    this.presence.clear();
+    console.log("🧹 All in-memory data cleared.");
   }
 }
 

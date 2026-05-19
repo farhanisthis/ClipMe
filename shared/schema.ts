@@ -11,17 +11,7 @@ import {
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 
-// User management
-export const users = pgTable("users", {
-  id: varchar("id")
-    .primaryKey()
-    .default(sql`gen_random_uuid()`),
-  username: text("username").notNull().unique(),
-  password: text("password").notNull(),
-  avatar: text("avatar"),
-  createdAt: timestamp("created_at").defaultNow().notNull(),
-  lastActive: timestamp("last_active"),
-});
+// User management removed
 
 // Room configuration
 export const rooms = pgTable("rooms", {
@@ -33,7 +23,6 @@ export const rooms = pgTable("rooms", {
   expiresAt: timestamp("expires_at"),
   isLocked: boolean("is_locked").default(false),
   maxUsers: integer("max_users").default(10),
-  createdBy: varchar("created_by"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
@@ -45,7 +34,6 @@ export const clipboards = pgTable("clipboards", {
   tag: varchar("tag", { length: 4 }).notNull(),
   content: text("content").notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
-  userId: varchar("user_id"),
   expiresAt: timestamp("expires_at"),
 });
 
@@ -55,7 +43,6 @@ export const files = pgTable("files", {
     .primaryKey()
     .default(sql`gen_random_uuid()`),
   tag: varchar("tag", { length: 4 }).notNull(),
-  userId: varchar("user_id"),
   originalName: text("original_name").notNull(),
   mimetype: text("mimetype").notNull(),
   size: integer("size").notNull(),
@@ -69,7 +56,6 @@ export const notifications = pgTable("notifications", {
     .primaryKey()
     .default(sql`gen_random_uuid()`),
   tag: varchar("tag", { length: 4 }),
-  userId: varchar("user_id"),
   type: text("type"),
   message: text("message"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
@@ -82,36 +68,26 @@ export const presence = pgTable("presence", {
     .primaryKey()
     .default(sql`gen_random_uuid()`),
   tag: varchar("tag", { length: 4 }),
-  userId: varchar("user_id"),
   online: boolean("online").default(true),
   lastActive: timestamp("last_active").defaultNow().notNull(),
 });
 
 // Schemas
-export const insertUserSchema = createInsertSchema(users).pick({
-  username: true,
-  password: true,
-  avatar: true,
-});
-
 export const insertRoomSchema = createInsertSchema(rooms).pick({
   tag: true,
   password: true,
   isLocked: true,
   maxUsers: true,
-  createdBy: true,
   expiresAt: true,
 });
 
 export const insertClipboardSchema = createInsertSchema(clipboards).pick({
   tag: true,
   content: true,
-  userId: true,
 });
 
 export const insertFileSchema = createInsertSchema(files).pick({
   tag: true,
-  userId: true,
   originalName: true,
   mimetype: true,
   size: true,
@@ -119,20 +95,16 @@ export const insertFileSchema = createInsertSchema(files).pick({
 
 export const insertNotificationSchema = createInsertSchema(notifications).pick({
   tag: true,
-  userId: true,
   type: true,
   message: true,
 });
 
 export const insertPresenceSchema = createInsertSchema(presence).pick({
   tag: true,
-  userId: true,
   online: true,
 });
 
 // Types
-export type InsertUser = z.infer<typeof insertUserSchema>;
-export type User = typeof users.$inferSelect;
 export type InsertRoom = z.infer<typeof insertRoomSchema>;
 export type Room = typeof rooms.$inferSelect;
 export type InsertClipboard = z.infer<typeof insertClipboardSchema>;

@@ -4,44 +4,10 @@ import multer from "multer";
 import { storage } from "./storage";
 import {
   insertClipboardSchema,
-  insertUserSchema,
   insertRoomSchema,
 } from "@shared/schema";
 import { z } from "zod";
 import bcrypt from "bcryptjs";
-import jwt from "jsonwebtoken";
-
-const JWT_SECRET = process.env.JWT_SECRET || "your-secret-key-here";
-
-// Authentication middleware
-interface AuthRequest extends Request {
-  user?: { id: string; username: string };
-}
-
-const authenticate = async (req: any, res: any, next: any) => {
-  try {
-    const token = req.headers.authorization?.replace("Bearer ", "");
-    if (!token) {
-      req.user = null;
-      return next();
-    }
-
-    const decoded = jwt.verify(token, JWT_SECRET) as {
-      id: string;
-      username: string;
-    };
-    const user = await storage.getUser(decoded.id);
-    if (!user) {
-      return res.status(401).json({ message: "Invalid token" });
-    }
-
-    req.user = { id: user.id, username: user.username };
-    next();
-  } catch (error) {
-    req.user = null;
-    next();
-  }
-};
 
 // Room access validation middleware
 const validateRoomAccess = async (req: any, res: any, next: any) => {
@@ -92,27 +58,27 @@ const upload = multer({
   },
 });
 
-// Helper function to get expiration info (no expiration for persistent storage)
-function getExpirationInfo(updatedAt: Date): {
-  minutesRemaining: null;
-  expiresAt: null;
+// Helper function to get expiration info
+function getExpirationInfo(expiresAt: Date | null): {
+  minutesRemaining: number | null;
+  expiresAt: string | null;
 } {
+  if (!expiresAt) {
+    return { minutesRemaining: null, expiresAt: null };
+  }
+  const remaining = Math.max(0, Math.ceil((expiresAt.getTime() - Date.now()) / 60000));
   return {
-    minutesRemaining: null,
-    expiresAt: null,
+    minutesRemaining: remaining,
+    expiresAt: expiresAt.toISOString(),
   };
 }
 
 export async function registerRoutes(app: Express): Promise<Server> {
-  // Rename a room (only creator can rename)
-  app.patch("/api/rooms/:tag", authenticate, async (req, res) => {
+  // Rename a room
+  app.patch("/api/rooms/:tag", async (req, res) => {
     try {
       const oldTag = req.params.tag?.toUpperCase();
       const { newTag } = req.body;
-      const user = (req as any).user;
-      if (!user) {
-        return res.status(401).json({ message: "Authentication required" });
-      }
       if (
         !oldTag ||
         !newTag ||
@@ -123,7 +89,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           message: "Invalid new tag. Must be 4 alphanumeric characters.",
         });
       }
-      const renamedRoom = await storage.renameRoom(oldTag, newTag, user.id);
+      const renamedRoom = await storage.renameRoom(oldTag, newTag);
       res.json({
         message: "Room renamed successfully",
         room: {
@@ -147,20 +113,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Delete a room (only creator can delete)
-  app.delete("/api/rooms/:tag", authenticate, async (req, res) => {
+  // Delete a room
+  app.delete("/api/rooms/:tag", async (req, res) => {
     try {
       const tag = req.params.tag?.toUpperCase();
-      const user = (req as any).user;
-      if (!user) {
-        return res.status(401).json({ message: "Authentication required" });
-      }
       const room = await storage.getRoom(tag);
       if (!room) {
         return res.status(404).json({ message: "Room not found" });
-      }
-      if (room.createdBy !== user.id) {
-        return res.status(403).json({ message: "Unauthorized" });
       }
       await storage.deleteRoom(tag);
       res.json({ message: "Room deleted successfully" });
@@ -169,149 +128,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(500).json({ message: "Internal server error" });
     }
   });
-  // Get clipboard history for a user in a room (registered users only)
-  app.get("/api/clip/history/:tag", authenticate, async (req, res) => {
-    try {
-      const tag = req.params.tag?.toUpperCase();
-      const userId = (req as any).user?.id;
-      if (!tag || tag.length !== 4 || !/^[A-Z0-9]{4}$/.test(tag)) {
-        return res.status(400).json({
-          message: "Invalid ClipTag. Must be 4 alphanumeric characters.",
-        });
-      }
-      if (!userId) {
-        return res.status(401).json({ message: "Authentication required" });
-      }
-      const history = await storage.getClipboardHistoryByUser(tag, userId);
-      res.json({ history });
-    } catch (error) {
-      console.error("Error fetching clipboard history:", error);
-      res.status(500).json({ message: "Internal server error" });
-    }
-  });
-  // Enable authentication middleware for all routes
-  app.use(authenticate);
-
-  // User authentication routes
-  app.post("/api/auth/register", async (req, res) => {
-    try {
-      const userData = insertUserSchema.parse(req.body);
-
-      // Check if username already exists
-      const existingUser = await storage.getUserByUsername(userData.username);
-      if (existingUser) {
-        return res.status(400).json({ message: "Username already exists" });
-      }
-
-      const user = await storage.createUser(userData);
-
-      // Generate a random 4-character default room tag for the user
-      const generateRandomTag = () => {
-        const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-        let result = "";
-        for (let i = 0; i < 4; i++) {
-          result += chars.charAt(Math.floor(Math.random() * chars.length));
-        }
-        return result;
-      };
-
-      let defaultRoomTag = generateRandomTag();
-
-      // Ensure the generated tag is unique
-      while (await storage.getRoom(defaultRoomTag)) {
-        defaultRoomTag = generateRandomTag();
-      }
-
-      // Create the default room for the user
-      const defaultRoom = await storage.createRoom({
-        tag: defaultRoomTag,
-        isLocked: false,
-        maxUsers: 1, // Exclusive to this user
-        createdBy: user.id,
-        expiresAt: null, // Never expires for registered users
-      });
-
-      console.log(
-        `🏠 Created default room ${defaultRoomTag} for user ${user.username}`
-      );
-
-      const token = jwt.sign(
-        { id: user.id, username: user.username },
-        JWT_SECRET,
-        { expiresIn: "7d" }
-      );
-
-      res.json({
-        message: "User registered successfully",
-        user: { id: user.id, username: user.username, avatar: user.avatar },
-        token,
-        defaultRoom: {
-          tag: defaultRoom.tag,
-          id: defaultRoom.id,
-        },
-      });
-    } catch (error) {
-      if (error instanceof z.ZodError) {
-        return res
-          .status(400)
-          .json({ message: error.errors[0]?.message || "Invalid input" });
-      }
-      console.error("Error registering user:", error);
-      res.status(500).json({ message: "Internal server error" });
-    }
-  });
-
-  app.post("/api/auth/login", async (req, res) => {
-    try {
-      const { username, password } = req.body;
-
-      const user = await storage.getUserByUsername(username);
-      if (!user) {
-        return res
-          .status(401)
-          .json({ message: "Invalid username or password" });
-      }
-
-      const isValid = await bcrypt.compare(password, user.password);
-      if (!isValid) {
-        return res
-          .status(401)
-          .json({ message: "Invalid username or password" });
-      }
-
-      const token = jwt.sign(
-        { id: user.id, username: user.username },
-        JWT_SECRET,
-        { expiresIn: "7d" }
-      );
-
-      res.json({
-        message: "Login successful",
-        user: { id: user.id, username: user.username, avatar: user.avatar },
-        token,
-      });
-    } catch (error) {
-      console.error("Error logging in:", error);
-      res.status(500).json({ message: "Internal server error" });
-    }
-  });
 
   // Room management routes
   app.post("/api/rooms", async (req, res) => {
     try {
       const roomData = insertRoomSchema.parse(req.body);
-      const user = (req as any).user;
-
-      // Check if room already exists
-      const existingRoom = await storage.getRoom(roomData.tag);
-      if (existingRoom) {
-        return res.status(400).json({ message: "Room already exists" });
-      }
-
-      const room = await storage.createRoom({
-        ...roomData,
-        createdBy: user?.id || null,
-      });
+      const room = await storage.createRoom(roomData);
 
       res.json({
         message: "Room created successfully",
@@ -381,32 +203,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Get user's rooms (requires authentication)
-  app.get("/api/user/rooms", async (req, res) => {
-    try {
-      const user = (req as any).user;
 
-      if (!user) {
-        return res.status(401).json({ message: "Authentication required" });
-      }
-
-      const userRooms = await storage.getUserRooms(user.id);
-
-      res.json({
-        rooms: userRooms.map((room) => ({
-          id: room.id,
-          tag: room.tag,
-          isLocked: room.isLocked,
-          maxUsers: room.maxUsers,
-          createdAt: room.createdAt,
-          isDefault: room.maxUsers === 1, // Default rooms have maxUsers = 1
-        })),
-      });
-    } catch (error) {
-      console.error("Error fetching user rooms:", error);
-      res.status(500).json({ message: "Internal server error" });
-    }
-  });
   // Get clipboard content by tag
   app.get("/api/clip/:tag", validateRoomAccess, async (req, res) => {
     try {
@@ -435,7 +232,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json({
         content: clipboard.content,
         updatedAt: clipboard.updatedAt,
-        expiresIn: getExpirationInfo(clipboard.updatedAt),
+        expiresIn: getExpirationInfo(clipboard.expiresAt),
       });
     } catch (error) {
       console.error("Error fetching clipboard:", error);
@@ -585,16 +382,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
 
-      // Return file info without expiration
+      // Return file info with expiration
       const filesWithInfo = files.map((file) => {
         return {
-          id: file.id,
-          originalName: file.originalName,
+          fileId: file.id,
+          fileName: file.originalName,
           mimetype: file.mimetype,
-          size: file.size,
+          fileSize: file.size,
           uploadedAt: file.uploadedAt,
-          minutesRemaining: null,
-          expiresAt: null,
+          ...getExpirationInfo(file.expiresAt),
         };
       });
 
@@ -638,8 +434,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         fileSize: file.size,
         mimetype: file.mimetype,
         uploadedAt: file.uploadedAt,
-        minutesRemaining: null,
-        expiresAt: null,
+        ...getExpirationInfo(file.expiresAt),
       });
     } catch (error) {
       console.error("Error fetching file metadata:", error);
@@ -676,11 +471,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       );
       res.setHeader("Content-Length", file.size);
 
-      // Optional: Delete file after download (uncomment for one-time download)
-      // await storage.deleteFile(tag);
-
       // Send the file buffer
       res.send(file.buffer);
+
+      // Do NOT auto-delete after download so users can download it multiple times if needed.
+      // It will still be auto-deleted by the 15-minute cleanup interval.
     } catch (error) {
       console.error("Error downloading file:", error);
       res.status(500).json({ message: "Internal server error" });

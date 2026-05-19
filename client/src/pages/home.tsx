@@ -6,29 +6,19 @@ import { Label } from "@/components/ui/label";
 import { Card, CardContent } from "@/components/ui/card";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Logo } from "@/components/logo";
-import QRScanner from "@/components/qr-scanner";
-import AuthModal from "@/components/auth-modal";
+
 import CreateRoomModal from "@/components/create-room-modal";
-import { useAuth } from "@/contexts/auth-context";
 import {
-  ClipboardCopy,
   Smartphone,
   Shield,
-  QrCode,
-  Scan,
-  User,
-  LogOut,
   Plus,
-  Crown,
 } from "lucide-react";
 
 export default function Home() {
   const [clipTag, setClipTag] = useState(["", "", "", ""]);
   const [, setLocation] = useLocation();
-  const [showQRScanner, setShowQRScanner] = useState(false);
-  const [showAuthModal, setShowAuthModal] = useState(false);
+
   const [showCreateRoomModal, setShowCreateRoomModal] = useState(false);
-  const { user, logout, login } = useAuth();
   const inputRefs = [
     useRef<HTMLInputElement>(null),
     useRef<HTMLInputElement>(null),
@@ -36,18 +26,11 @@ export default function Home() {
     useRef<HTMLInputElement>(null),
   ];
 
-  const handleAuthSuccess = (userData: any, token: string) => {
-    login(userData, token);
-  };
-
   const handleRoomCreated = (roomTag: string) => {
     setLocation(`/room/${roomTag}`);
   };
 
-  const isMobile =
-    /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
-      navigator.userAgent
-    );
+
 
   // Auto-focus first input on component mount
   useEffect(() => {
@@ -149,45 +132,17 @@ export default function Home() {
         className="absolute top-1/2 right-1/5 w-2.5 h-2.5 bg-cyan-400/15 rounded-full animate-ping"
         style={{ animationDelay: "1.5s", animationDuration: "3.5s" }}
       ></div>
-      {/* Theme Toggle and Auth Section with enhanced styling */}
+      {/* Theme Toggle and Create Room Button */}
       <div className="absolute top-4 right-4 z-10 sm:top-6 sm:right-6 flex items-center gap-3">
-        {user ? (
-          <div className="flex items-center gap-3">
-            <div className="hidden sm:flex items-center gap-2 bg-white/60 dark:bg-gray-800/60 backdrop-blur-sm px-3 py-1.5 rounded-lg border border-gray-200/50 dark:border-gray-700/50">
-              <Crown className="w-4 h-4 text-amber-500" />
-              <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                {user.username}
-              </span>
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setShowCreateRoomModal(true)}
-              className="bg-white/60 dark:bg-gray-800/60 backdrop-blur-sm border-gray-200/50 dark:border-gray-700/50 hover:bg-white/80 dark:hover:bg-gray-800/80 transition-all duration-200"
-            >
-              <Plus className="w-4 h-4 mr-1" />
-              Create Room
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={logout}
-              className="bg-white/60 dark:bg-gray-800/60 backdrop-blur-sm border border-gray-200/50 dark:border-gray-700/50 hover:bg-white/80 dark:hover:bg-gray-800/80 text-red-600 hover:text-red-700 transition-all duration-200"
-            >
-              <LogOut className="w-4 h-4" />
-            </Button>
-          </div>
-        ) : (
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setShowAuthModal(true)}
-            className="bg-white/60 dark:bg-gray-800/60 backdrop-blur-sm border-gray-200/50 dark:border-gray-700/50 hover:bg-white/80 dark:hover:bg-gray-800/80 transition-all duration-200"
-          >
-            <User className="w-4 h-4 mr-1" />
-            Login
-          </Button>
-        )}
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => setShowCreateRoomModal(true)}
+          className="bg-white/60 dark:bg-gray-800/60 backdrop-blur-sm border-gray-200/50 dark:border-gray-700/50 hover:bg-white/80 dark:hover:bg-gray-800/80 transition-all duration-200"
+        >
+          <Plus className="w-4 h-4 mr-1" />
+          Create Room
+        </Button>
         <ThemeToggle />
       </div>
       <div className="max-w-md w-full relative z-10 mx-auto">
@@ -277,20 +232,7 @@ export default function Home() {
               </div>
             </form>
 
-            {/* Premium QR Scanner Button for Mobile */}
-            {isMobile && (
-              <div className="mt-6 pt-6 border-t border-slate-200/50 dark:border-slate-600/50">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setShowQRScanner(true)}
-                  className="w-full flex items-center justify-center space-x-3 py-4 border-2 border-dashed border-indigo-300 dark:border-indigo-500 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 hover:border-solid hover:shadow-lg hover:scale-105 transition-all duration-300 rounded-2xl font-semibold"
-                >
-                  <Scan className="w-5 h-5" />
-                  <span>Scan QR Code</span>
-                </Button>
-              </div>
-            )}
+
           </CardContent>
         </Card>
 
@@ -335,25 +277,13 @@ export default function Home() {
           </Card>
         </div>
 
-        {/* QR Scanner Modal */}
-        <QRScanner
-          isOpen={showQRScanner}
-          onClose={() => setShowQRScanner(false)}
-        />
 
-        {/* Authentication Modal */}
-        <AuthModal
-          isOpen={showAuthModal}
-          onClose={() => setShowAuthModal(false)}
-          onAuthSuccess={handleAuthSuccess}
-        />
 
         {/* Create Room Modal */}
         <CreateRoomModal
           isOpen={showCreateRoomModal}
           onClose={() => setShowCreateRoomModal(false)}
           onRoomCreated={handleRoomCreated}
-          currentUser={user}
         />
       </div>
     </div>

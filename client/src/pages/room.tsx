@@ -7,7 +7,6 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 // Removed Tabs import
 import { useToast } from "@/hooks/use-toast";
 import { useWebSocket } from "@/hooks/use-websocket";
-import { useAuth } from "@/contexts/auth-context";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import {
   ArrowLeft,
@@ -17,7 +16,7 @@ import {
   RefreshCw,
   Download,
   Copy,
-  QrCode,
+
   ClipboardPaste,
   Shield,
   Clock,
@@ -28,10 +27,8 @@ import {
   Wifi,
   WifiOff,
   Lock,
-  User,
-  Crown,
 } from "lucide-react";
-import QRModal from "@/components/qr-modal";
+
 import RoomPasswordModal from "@/components/room-password-modal";
 import EnhancedFileUpload from "@/components/enhanced-file-upload";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -50,9 +47,8 @@ export default function Room() {
   const [, params] = useRoute("/room/:tag");
   const [, setLocation] = useLocation();
   const { toast } = useToast();
-  const { user } = useAuth();
   const [senderText, setSenderText] = useState("");
-  const [showQRModal, setShowQRModal] = useState(false);
+
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [roomPassword, setRoomPassword] = useState<string | null>(null);
   const [contentHistory, setContentHistory] = useState<ClipboardData[]>([]);
@@ -430,24 +426,7 @@ export default function Room() {
                 <span>{userCount || 0}</span>
               </div>
             </div>
-            {user && (
-              <div className="hidden sm:flex items-center gap-2 bg-white/60 dark:bg-gray-800/60 backdrop-blur-sm px-3 py-1.5 rounded-lg border border-gray-200/50 dark:border-gray-700/50">
-                <Crown className="w-4 h-4 text-amber-500" />
-                <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                  {user.username}
-                </span>
-              </div>
-            )}
             <ThemeToggle />
-            <Button
-              variant="outline"
-              onClick={() => setShowQRModal(true)}
-              className="flex items-center space-x-1 sm:space-x-2 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-700 bg-white/60 dark:bg-gray-800/60 backdrop-blur-sm px-2 sm:px-3 py-1.5 sm:py-2 text-xs sm:text-sm transition-all duration-200 hover:scale-105"
-            >
-              <QrCode className="w-3 h-3 sm:w-4 sm:h-4" />
-              <span className="font-medium hidden sm:inline">Show QR Code</span>
-              <span className="font-medium sm:hidden">QR</span>
-            </Button>
           </div>
         </div>
       </header>
@@ -455,13 +434,12 @@ export default function Room() {
       {/* Enhanced Main Content with mobile optimization */}
       <main className="max-w-6xl mx-auto px-3 sm:px-4 py-4 sm:py-6 lg:py-8 relative z-10">
         {/* Privacy Notice Banner */}
-        <div className="bg-gradient-to-r from-green-50 to-emerald-50 dark:from-green-900/20 dark:to-emerald-900/20 border border-green-200 dark:border-green-800/50 px-3 sm:px-4 py-2 sm:py-3 rounded-lg mb-4 sm:mb-6">
-          <div className="flex items-center gap-2 text-xs sm:text-sm text-green-700 dark:text-green-300">
-            <Shield className="w-4 h-4 flex-shrink-0" />
-            <span className="font-medium">Persistent Storage:</span>
+        <div className="bg-gradient-to-r from-amber-50 to-orange-50 dark:from-amber-900/20 dark:to-orange-900/20 border border-amber-200 dark:border-amber-800/50 px-3 sm:px-4 py-2 sm:py-3 rounded-lg mb-4 sm:mb-6">
+          <div className="flex items-center gap-2 text-xs sm:text-sm text-amber-700 dark:text-amber-300">
+            <Clock className="w-4 h-4 flex-shrink-0" />
+            <span className="font-medium">Temporary Storage:</span>
             <span>
-              All content is stored persistently and will remain until manually
-              deleted
+              All content is stored temporarily and will be automatically deleted after 15 minutes
             </span>
           </div>
         </div>
@@ -694,12 +672,7 @@ export default function Room() {
         </div>
       </main>
 
-      {/* QR Modal */}
-      <QRModal
-        isOpen={showQRModal}
-        onClose={() => setShowQRModal(false)}
-        clipTag={tag}
-      />
+
 
       {/* Room Password Modal */}
       <RoomPasswordModal

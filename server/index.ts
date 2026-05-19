@@ -148,9 +148,15 @@ app.use((req, res, next) => {
     log(`serving on port ${port}`);
   });
 
+  // Periodic cleanup of expired content and files (every 60 seconds)
+  const cleanupInterval = setInterval(() => {
+    storage.cleanup();
+  }, 60 * 1000);
+
   // Graceful shutdown for privacy protection
   process.on("SIGTERM", () => {
     log("🛡️  Graceful shutdown initiated - cleaning up privacy protection...");
+    clearInterval(cleanupInterval);
     storage.destroy();
     server.close(() => {
       log("Server closed.");
@@ -160,6 +166,7 @@ app.use((req, res, next) => {
 
   process.on("SIGINT", () => {
     log("🛡️  Shutdown signal received - cleaning up privacy protection...");
+    clearInterval(cleanupInterval);
     storage.destroy();
     server.close(() => {
       log("Server closed.");
