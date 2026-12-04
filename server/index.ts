@@ -1,176 +1,180 @@
-import express, { type Request, Response, NextFunction } from "express";
-import { createServer } from "http";
-import { WebSocketServer } from "ws";
+import express, { type ErrorRequestHandler } from "express";
+import { createServer } from "node:http";
+import multer from "multer";
+import { WebSocket, WebSocketServer } from "ws";
+import { ZodError } from "zod";
+import type { Room } from "@shared/schema";
+import { MAX_FILE_MIB, ROOM_TAG, type RoomEvent } from "@shared/room";
+import { canEnterRoom } from "./room-access";
 import { registerRoutes } from "./routes";
 import { setupVite, serveStatic, log } from "./vite";
-import { storage } from "./storage";
+import { storage, StorageError } from "./storage";
 
 const app = express();
-app.use(express.json({ limit: "1gb" }));
-app.use(express.urlencoded({ extended: false, limit: "1gb" }));
+const server = createServer({ requestTimeout: 120_000 }, app);
+const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 });
+const roomConnections = new Map<string, Set<WebSocket>>();
+const socketRooms = new Map<WebSocket, Room>();
+const awaitingPong = new Set<WebSocket>();
 
-app.use((req, res, next) => {
-  const start = Date.now();
-  const path = req.path;
-  let capturedJsonResponse: Record<string, any> | undefined = undefined;
-
-  const originalResJson = res.json;
-  res.json = function (bodyJson, ...args) {
-    capturedJsonResponse = bodyJson;
-    return originalResJson.apply(res, [bodyJson, ...args]);
-  };
-
-  res.on("finish", () => {
-    const duration = Date.now() - start;
-    if (path.startsWith("/api")) {
-      let logLine = `${req.method} ${path} ${res.statusCode} in ${duration}ms`;
-      if (capturedJsonResponse) {
-        logLine += ` :: ${JSON.stringify(capturedJsonResponse)}`;
-      }
-
-      if (logLine.length > 80) {
-        logLine = logLine.slice(0, 79) + "…";
-      }
-
-      log(logLine);
-    }
-  });
-
+app.use("/api", (_req, res, next) => {
+  res.set("Cache-Control", "no-store");
+  res.set("X-Content-Type-Options", "nosniff");
   next();
 });
+app.use(express.json({ limit: "64kb" }));
+app.use(express.urlencoded({ extended: false, limit: "64kb" }));
 
-(async () => {
-  const server = await registerRoutes(app);
-
-  // Setup WebSocket server for real-time communication
-  const wss = new WebSocketServer({
-    server,
-    path: "/ws", // Use a specific path to avoid conflicts with Vite
+function broadcast(room: Room, event: RoomEvent) {
+  const message = JSON.stringify(event);
+  roomConnections.get(room.id)?.forEach(socket => {
+    if (socket.readyState === WebSocket.OPEN) socket.send(message);
   });
+}
 
-  // Store active connections by room
-  const roomConnections = new Map<string, Set<any>>();
-
-  wss.on("connection", (ws, req) => {
-    let currentRoom: string | null = null;
-
-    ws.on("message", (message) => {
-      try {
-        const data = JSON.parse(message.toString());
-
-        if (data.type === "join" && data.room) {
-          // Leave previous room if any
-          if (currentRoom && roomConnections.has(currentRoom)) {
-            roomConnections.get(currentRoom)?.delete(ws);
-          }
-
-          // Join new room
-          currentRoom = data.room.toUpperCase();
-          if (currentRoom && !roomConnections.has(currentRoom)) {
-            roomConnections.set(currentRoom, new Set());
-          }
-          if (currentRoom) {
-            roomConnections.get(currentRoom)?.add(ws);
-
-            // Send user count to all clients in room
-            const userCount = roomConnections.get(currentRoom)?.size || 0;
-            broadcastToRoom(currentRoom, {
-              type: "userCount",
-              count: userCount,
-            });
-
-            log(`Client joined room ${currentRoom}, total users: ${userCount}`);
-          }
-        }
-      } catch (error) {
-        console.error("WebSocket message error:", error);
-      }
-    });
-
-    ws.on("close", () => {
-      if (currentRoom && roomConnections.has(currentRoom)) {
-        roomConnections.get(currentRoom)?.delete(ws);
-        const userCount = roomConnections.get(currentRoom)?.size || 0;
-
-        if (userCount === 0) {
-          roomConnections.delete(currentRoom);
-        } else {
-          broadcastToRoom(currentRoom, {
-            type: "userCount",
-            count: userCount,
-          });
-        }
-
-        log(`Client left room ${currentRoom}, remaining users: ${userCount}`);
-      }
-    });
+function closeRoom(room: Room) {
+  const sockets = roomConnections.get(room.id);
+  roomConnections.delete(room.id);
+  sockets?.forEach(socket => {
+    socketRooms.delete(socket);
+    socket.close(4404, "Room closed");
   });
+}
 
-  // Function to broadcast to all clients in a room
-  function broadcastToRoom(room: string, data: any) {
-    const connections = roomConnections.get(room);
-    if (connections) {
-      const message = JSON.stringify(data);
-      connections.forEach((ws) => {
-        if (ws.readyState === ws.OPEN) {
-          ws.send(message);
-        }
-      });
+registerRoutes(app, broadcast, closeRoom);
+app.use("/api", (_req, res) => res.status(404).json({ message: "API route not found." }));
+
+server.on("upgrade", (request, socket, head) => {
+  if (request.url !== "/ws") return;
+  const origin = request.headers.origin;
+  let sameHost = true;
+  if (origin) {
+    try {
+      sameHost = new URL(origin).host === request.headers.host;
+    } catch {
+      sameHost = false;
     }
   }
+  if (!sameHost || wss.clients.size >= 512) {
+    socket.destroy();
+    return;
+  }
+  wss.handleUpgrade(request, socket, head, ws => wss.emit("connection", ws));
+});
 
-  // Make broadcast function available globally for routes
-  (global as any).broadcastToRoom = broadcastToRoom;
+wss.on("connection", ws => {
+  let joining = false;
+  const joinDeadline = setTimeout(() => ws.close(1008, "Join required"), 5000);
+  ws.on("error", () => ws.terminate());
+  ws.on("pong", () => awaitingPong.delete(ws));
 
-  app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
-    const status = err.status || err.statusCode || 500;
-    const message = err.message || "Internal Server Error";
-
-    res.status(status).json({ message });
-    throw err;
+  ws.on("message", async (message, isBinary) => {
+    if (joining || isBinary) return;
+    joining = true;
+    try {
+      const data = JSON.parse(message.toString());
+      const tag = typeof data?.room === "string" ? data.room.toUpperCase() : "";
+      if (data?.type !== "join" || !ROOM_TAG.test(tag)) {
+        ws.close(1008, "Invalid room");
+        return;
+      }
+      const room = await storage.getRoom(tag);
+      if (!room) {
+        ws.close(4404, "Room closed");
+        return;
+      }
+      if (!canEnterRoom(room, data.accessToken)) {
+        ws.close(4401, "Room password required");
+        return;
+      }
+      if (ws.readyState !== WebSocket.OPEN) return;
+      const sockets = roomConnections.get(room.id) ?? new Set<WebSocket>();
+      if (sockets.size >= (room.maxUsers ?? 10)) {
+        ws.close(4409, "Room is full");
+        return;
+      }
+      clearTimeout(joinDeadline);
+      sockets.add(ws);
+      roomConnections.set(room.id, sockets);
+      socketRooms.set(ws, room);
+      ws.send(JSON.stringify({ type: "joined", count: sockets.size } satisfies RoomEvent));
+      broadcast(room, { type: "userCount", count: sockets.size });
+    } catch {
+      ws.close(1008, "Invalid room message");
+    }
   });
 
-  // importantly only setup vite in development and after
-  // setting up all the other routes so the catch-all route
-  // doesn't interfere with the other routes
-  if (app.get("env") === "development") {
-    await setupVite(app, server);
+  ws.on("close", () => {
+    clearTimeout(joinDeadline);
+    awaitingPong.delete(ws);
+    const room = socketRooms.get(ws);
+    socketRooms.delete(ws);
+    if (!room) return;
+    const sockets = roomConnections.get(room.id);
+    if (!sockets) return;
+    sockets.delete(ws);
+    if (!sockets.size) roomConnections.delete(room.id);
+    else broadcast(room, { type: "userCount", count: sockets.size });
+  });
+});
+
+const heartbeat = setInterval(() => {
+  wss.clients.forEach(socket => {
+    if (awaitingPong.has(socket)) {
+      socket.terminate();
+    } else if (socket.readyState === WebSocket.OPEN) {
+      awaitingPong.add(socket);
+      socket.ping();
+    }
+  });
+  new Set(socketRooms.values()).forEach(room => {
+    void storage.getRoom(room.tag).then(current => {
+      if (current?.id !== room.id) closeRoom(room);
+    });
+  });
+}, 20_000);
+
+const errorHandler: ErrorRequestHandler = (error, _req, res, next) => {
+  if (res.headersSent) {
+    next(error);
+    return;
+  }
+  if (error instanceof StorageError) {
+    res.status(error.status).json({ message: error.message });
+  } else if (error instanceof ZodError) {
+    res.status(400).json({ message: error.issues[0].message });
+  } else if (error instanceof multer.MulterError) {
+    const oversized = error.code === "LIMIT_FILE_SIZE";
+    res.status(oversized ? 413 : 400).json({
+      message: oversized ? "Choose a file up to " + MAX_FILE_MIB + " MB." : "Upload one file at a time.",
+    });
+  } else if (error.status === 400 || error.status === 413) {
+    res.status(error.status).json({ message: error.status === 413 ? "Request is too large." : "Invalid request." });
   } else {
-    serveStatic(app);
+    log("Request failed with an internal error.");
+    res.status(500).json({ message: "Internal server error." });
+  }
+};
+app.use(errorHandler);
+
+async function start() {
+  if (app.get("env") === "development") await setupVite(app, server);
+  else serveStatic(app);
+
+  const port = Number(process.env.PORT ?? 5000);
+  server.listen(port, () => log("serving on port " + port));
+
+  const cleanup = setInterval(() => storage.cleanup(), 20_000);
+  function shutdown() {
+    clearInterval(cleanup);
+    clearInterval(heartbeat);
+    wss.clients.forEach(ws => ws.terminate());
+    wss.close();
+    storage.destroy();
+    server.close();
   }
 
-  // ALWAYS serve the app on the port specified in the environment variable PORT
-  // Other ports are firewalled. Default to 5000 if not specified.
-  // this serves both the API and the client.
-  // It is the only port that is not firewalled.
-  const port = parseInt(process.env.PORT || "5000", 10);
-  server.listen(port, () => {
-    log(`serving on port ${port}`);
-  });
-
-  // Periodic cleanup of expired content and files (every 60 seconds)
-  const cleanupInterval = setInterval(() => {
-    storage.cleanup();
-  }, 60 * 1000);
-
-  // Graceful shutdown for privacy protection
-  process.on("SIGTERM", () => {
-    log("🛡️  Graceful shutdown initiated - cleaning up privacy protection...");
-    clearInterval(cleanupInterval);
-    storage.destroy();
-    server.close(() => {
-      log("Server closed.");
-      process.exit(0);
-    });
-  });
-
-  process.on("SIGINT", () => {
-    log("🛡️  Shutdown signal received - cleaning up privacy protection...");
-    clearInterval(cleanupInterval);
-    storage.destroy();
-    server.close(() => {
-      log("Server closed.");
-      process.exit(0);
-    });
-  });
-})();
+  process.once("SIGTERM", shutdown);
+  process.once("SIGINT", shutdown);
+}
+void start();

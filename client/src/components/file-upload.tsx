@@ -95,8 +95,7 @@ export default function FileUpload({ tag }: FileUploadProps) {
   useEffect(() => {
     if (lastMessage) {
       switch (lastMessage.type) {
-        case "fileUpload":
-        case "fileDelete":
+        case "filesChanged":
           // Invalidate files query to refresh the list
           queryClient.invalidateQueries({ queryKey: ["/api/files", tag] });
           break;

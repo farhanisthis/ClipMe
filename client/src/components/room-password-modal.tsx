@@ -6,6 +6,7 @@ import {
   Dialog,
   DialogContent,
   DialogHeader,
+  DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -18,7 +19,7 @@ interface RoomPasswordModalProps {
   isOpen: boolean;
   onClose: () => void;
   roomTag: string;
-  onPasswordValid: (password: string) => void;
+  onPasswordValid: (accessToken: string) => void;
 }
 
 export default function RoomPasswordModal({
@@ -32,6 +33,7 @@ export default function RoomPasswordModal({
   const { toast } = useToast();
 
   const validatePasswordMutation = useMutation({
+    gcTime: 0,
     mutationFn: async (password: string) => {
       const response = await apiRequest(
         "POST",
@@ -40,16 +42,15 @@ export default function RoomPasswordModal({
           password,
         }
       );
-      return response.json();
+      return response.json() as Promise<{ valid: boolean; accessToken?: string }>;
     },
     onSuccess: (data) => {
-      if (data.valid) {
+      if (data.valid && data.accessToken) {
         toast({
           title: "Access Granted",
           description: `Welcome to room ${roomTag}!`,
         });
-        onPasswordValid(password);
-        onClose();
+        onPasswordValid(data.accessToken);
         setPassword("");
       } else {
         toast({
@@ -95,6 +96,7 @@ export default function RoomPasswordModal({
             <Lock className="w-5 h-5 text-amber-500" />
             Protected Room
           </DialogTitle>
+          <DialogDescription>Enter the password shared by the room creator.</DialogDescription>
         </DialogHeader>
 
         <Card className="border-0 shadow-none">

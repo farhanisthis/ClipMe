@@ -1,156 +1,101 @@
 import { useEffect, useRef, useState } from "react";
-import { useToast } from "./use-toast";
+import type { RoomEvent } from "@shared/room";
 
-export interface WebSocketMessage {
-  type: "userCount" | "clipboardUpdate" | "fileUpload" | "fileDelete";
-  count?: number;
-  content?: string;
-  updatedAt?: string;
-  fileName?: string;
-  fileSize?: number;
-  uploadedAt?: string;
-  fileId?: string;
-}
+type ConnectionStatus = "connecting" | "connected" | "reconnecting" | "locked" | "closed" | "full";
 
-export function useWebSocket(room: string | null) {
-  const [isConnected, setIsConnected] = useState(false);
+export function useWebSocket(
+  room: string | null,
+  accessToken: string | null = null,
+  onEvent?: (event: RoomEvent) => void,
+) {
+  const [status, setStatus] = useState<ConnectionStatus>("connecting");
   const [userCount, setUserCount] = useState(0);
-  const [lastMessage, setLastMessage] = useState<WebSocketMessage | null>(null);
-  const [notificationsEnabled, setNotificationsEnabled] = useState(false);
-  const wsRef = useRef<WebSocket | null>(null);
-  const { toast } = useToast();
+  const [lastMessage, setLastMessage] = useState<RoomEvent | null>(null);
+  const eventHandler = useRef(onEvent);
 
-  // Request notification permission on mount
   useEffect(() => {
-    if ("Notification" in window) {
-      if (Notification.permission === "default") {
-        Notification.requestPermission().then((permission) => {
-          setNotificationsEnabled(permission === "granted");
-        });
-      } else {
-        setNotificationsEnabled(Notification.permission === "granted");
-      }
-    }
-  }, []);
-
-  // Function to show browser notification
-  const showNotification = (title: string, body: string) => {
-    if (notificationsEnabled && document.hidden) {
-      try {
-        new Notification(title, {
-          body,
-          icon: "/favicon.svg",
-          badge: "/favicon.svg",
-          tag: "clipme-update",
-        });
-      } catch (error) {
-        console.log("Notification failed:", error);
-      }
-    }
-  };
+    eventHandler.current = onEvent;
+  }, [onEvent]);
 
   useEffect(() => {
     if (!room) return;
+    let disposed = false;
+    let socket: WebSocket | undefined;
+    let retry: number | undefined;
+    let joinDeadline: number | undefined;
+    let attempts = 0;
+    setStatus("connecting");
 
-    // Create WebSocket connection
-    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${protocol}//${window.location.host}/ws`;
-
-    try {
-      const ws = new WebSocket(wsUrl);
-      wsRef.current = ws;
-
-      ws.onopen = () => {
-        setIsConnected(true);
-        // Join the room
-        ws.send(
-          JSON.stringify({
-            type: "join",
-            room: room.toUpperCase(),
-          })
-        );
-        console.log(
-          `Connected to WebSocket and joined room ${room.toUpperCase()}`
-        );
-      };
-
-      ws.onmessage = (event) => {
-        try {
-          const message: WebSocketMessage = JSON.parse(event.data);
-          setLastMessage(message);
-
-          switch (message.type) {
-            case "userCount":
-              setUserCount(message.count || 0);
-              break;
-
-            case "clipboardUpdate":
-              toast({
-                title: "Content Updated",
-                description: "Someone updated the clipboard content",
-              });
-              showNotification(
-                "ClipMe - Content Updated",
-                "Someone updated the clipboard content"
-              );
-              break;
-
-            case "fileUpload":
-              toast({
-                title: "File Uploaded",
-                description: `${message.fileName} was uploaded`,
-              });
-              showNotification(
-                "ClipMe - File Uploaded",
-                `${message.fileName} was uploaded`
-              );
-              break;
-
-            case "fileDelete":
-              toast({
-                title: "File Deleted",
-                description: "A file was deleted from this room",
-              });
-              showNotification(
-                "ClipMe - File Deleted",
-                "A file was deleted from this room"
-              );
-              break;
-          }
-        } catch (error) {
-          console.error("Error parsing WebSocket message:", error);
-        }
-      };
-
-      ws.onclose = () => {
-        setIsConnected(false);
-        setUserCount(0);
-        console.log("WebSocket connection closed");
-      };
-
-      ws.onerror = (error) => {
-        console.error("WebSocket error:", error);
-        setIsConnected(false);
-      };
-    } catch (error) {
-      console.error("Error creating WebSocket connection:", error);
+    function reconnect() {
+      setStatus("reconnecting");
+      const delay = Math.min(1000 * 2 ** attempts++, 15_000);
+      retry = window.setTimeout(connect, delay);
     }
 
-    // Cleanup on unmount or room change
-    return () => {
-      if (wsRef.current) {
-        wsRef.current.close();
-        wsRef.current = null;
+    function connect() {
+      window.clearTimeout(retry);
+      if (disposed) return;
+      if (!navigator.onLine) {
+        setStatus("reconnecting");
+        return;
       }
-      setIsConnected(false);
-      setUserCount(0);
-    };
-  }, [room, toast]);
 
-  return {
-    isConnected,
-    userCount,
-    lastMessage,
-    notificationsEnabled,
-  };
+      const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+      const ws = new WebSocket(protocol + "//" + location.host + "/ws");
+      socket = ws;
+      joinDeadline = window.setTimeout(() => ws.close(), 10_000);
+      ws.onopen = () => ws.send(JSON.stringify({ type: "join", room, accessToken }));
+
+      ws.onmessage = event => {
+        if (disposed) return;
+        let data: RoomEvent;
+        try {
+          data = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        if (data.type === "joined") {
+          window.clearTimeout(joinDeadline);
+          attempts = 0;
+          setStatus("connected");
+          setUserCount(data.count);
+        } else if (data.type === "userCount") {
+          setUserCount(data.count);
+        } else {
+          setLastMessage(data);
+        }
+        eventHandler.current?.(data);
+      };
+
+      ws.onclose = event => {
+        window.clearTimeout(joinDeadline);
+        if (disposed) return;
+        setUserCount(0);
+        if (event.code === 4401) setStatus("locked");
+        else if (event.code === 4404) setStatus("closed");
+        else if (event.code === 4409) {
+          setStatus("full");
+          retry = window.setTimeout(connect, 10_000);
+        } else {
+          reconnect();
+        }
+      };
+    }
+
+    function handleOnline() {
+      if (!socket || socket.readyState === WebSocket.CLOSED) connect();
+    }
+    window.addEventListener("online", handleOnline);
+    connect();
+
+    return () => {
+      disposed = true;
+      window.clearTimeout(retry);
+      window.clearTimeout(joinDeadline);
+      window.removeEventListener("online", handleOnline);
+      socket?.close();
+    };
+  }, [room, accessToken]);
+
+  return { status, isConnected: !!room && status === "connected", userCount, lastMessage };
 }

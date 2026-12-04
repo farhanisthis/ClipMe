@@ -123,6 +123,11 @@ export default function CreateRoomModal({
       return;
     }
 
+    if (formData.isLocked && new TextEncoder().encode(formData.password).length > 72) {
+      toast({ description: "Password must be at most 72 bytes.", variant: "destructive" });
+      return;
+    }
+
     createRoomMutation.mutate(formData);
   };
 
@@ -133,11 +138,16 @@ export default function CreateRoomModal({
 
   const generateRandomTag = () => {
     const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    let result = "";
-    for (let i = 0; i < 4; i++) {
-      result += chars.charAt(Math.floor(Math.random() * chars.length));
+    let tag = "";
+    const random = new Uint8Array(4);
+    while (tag.length < 4) {
+      crypto.getRandomValues(random);
+      for (const value of Array.from(random)) {
+        if (value < 252) tag += chars[value % chars.length];
+        if (tag.length === 4) break;
+      }
     }
-    setFormData({ ...formData, tag: result });
+    setFormData(previous => ({ ...previous, tag }));
   };
 
   return (
@@ -266,7 +276,7 @@ export default function CreateRoomModal({
                 <div className="flex items-center gap-2 mb-2">
                   <Users className="w-4 h-4 text-blue-500" />
                   <Label htmlFor="max-users" className="text-sm font-medium">
-                    Maximum Users
+                    Live device limit
                   </Label>
                 </div>
                 <Input
@@ -287,7 +297,7 @@ export default function CreateRoomModal({
                   className="w-full"
                 />
                 <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                  Between 1 and 50 users
+                  Between 1 and 50 devices connected at once
                 </p>
               </div>
 

@@ -1,524 +1,253 @@
-import type { Express } from "express";
-import { createServer, type Server } from "http";
+import type { Express, Request, Response } from "express";
 import multer from "multer";
-import { storage } from "./storage";
-import {
-  insertClipboardSchema,
-  insertRoomSchema,
-} from "@shared/schema";
 import { z } from "zod";
-import bcrypt from "bcryptjs";
+import type { Clipboard, Room } from "@shared/schema";
+import { MAX_CLIP_LENGTH, MAX_FILE_MIB, MEBIBYTE, ROOM_TAG, type RoomEvent } from "@shared/room";
+import { storage, StorageError, type FileMetadata } from "./storage";
+import { acceptsRoomToken, canEnterRoom, issueRoomToken } from "./room-access";
 
-// Room access validation middleware
-const validateRoomAccess = async (req: any, res: any, next: any) => {
-  try {
-    const tag = req.params.tag?.toUpperCase();
-    if (!tag) return next();
+const passwordSchema = z.string().min(1).refine(password => Buffer.byteLength(password) <= 72, {
+  message: "Password must be at most 72 bytes.",
+});
+const roomInput = z.object({
+  tag: z.string().toUpperCase().regex(ROOM_TAG, "Room codes must be four letters or numbers."),
+  isLocked: z.boolean().default(false),
+  password: passwordSchema.optional(),
+  maxUsers: z.number().int().min(1).max(50).default(10),
+}).refine(data => !data.isLocked || !!data.password, { message: "A locked room needs a password." });
 
-    const room = await storage.getRoom(tag);
-    if (!room) {
-      // Room doesn't exist, create it as open room
-      await storage.createRoom({ tag, isLocked: false });
-      console.log(`🏠 Auto-created room ${tag} for clipboard access`);
-      return next();
-    }
-
-    if (room.isLocked && room.password) {
-      const providedPassword =
-        req.headers["x-room-password"] || req.body.roomPassword;
-
-      if (!providedPassword) {
-        return res.status(401).json({
-          message: "Room is locked",
-          requiresPassword: true,
-        });
-      }
-
-      const isValid = await storage.validateRoomPassword(tag, providedPassword);
-      if (!isValid) {
-        return res.status(401).json({
-          message: "Invalid room password",
-          requiresPassword: true,
-        });
-      }
-    }
-
-    next();
-  } catch (error) {
-    console.error("Room access validation error:", error);
-    res.status(500).json({ message: "Internal server error" });
-  }
-};
-
-// Configure multer for file uploads (memory storage)
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: {
-    fileSize: 1024 * 1024 * 1024, // 1GB limit
-  },
-});
+  limits: { fileSize: MAX_FILE_MIB * MEBIBYTE + 1, parts: 2, files: 1, fields: 0 },
+}).single("file");
 
-// Helper function to get expiration info
-function getExpirationInfo(expiresAt: Date | null): {
-  minutesRemaining: number | null;
-  expiresAt: string | null;
-} {
-  if (!expiresAt) {
-    return { minutesRemaining: null, expiresAt: null };
+let activeUploads = 0;
+function readUpload(req: Request, res: Response): Promise<void> {
+  return new Promise((resolve, reject) => {
+    upload(req, res, error => {
+      if (error) reject(error);
+      else resolve();
+    });
+  });
+}
+
+const attempts = new Map<string, { remaining: number; resetAt: number }>();
+let passwordChecks = 0;
+async function checkPassword(req: Request, room: Room, value: unknown) {
+  const parsed = passwordSchema.safeParse(value);
+  if (!parsed.success) return false;
+  const now = Date.now();
+  const key = req.ip + ":" + room.id;
+  let budget = attempts.get(key);
+  if (!budget || budget.resetAt <= now) {
+    if (attempts.size >= 4096) {
+      attempts.forEach((entry, key) => {
+        if (entry.resetAt <= now) attempts.delete(key);
+      });
+      if (attempts.size >= 4096) throw new StorageError(429, "Too many attempts. Try again in a minute.");
+    }
+    budget = { remaining: 10, resetAt: now + 60_000 };
+    attempts.set(key, budget);
   }
-  const remaining = Math.max(0, Math.ceil((expiresAt.getTime() - Date.now()) / 60000));
-  return {
-    minutesRemaining: remaining,
-    expiresAt: expiresAt.toISOString(),
+  if (budget.remaining <= 0 || passwordChecks >= 8) {
+    throw new StorageError(429, "Too many attempts. Try again in a minute.");
+  }
+  budget.remaining--;
+  passwordChecks++;
+  try {
+    const valid = await storage.validateRoomPassword(room.tag, parsed.data);
+    if ((await storage.getRoom(room.tag))?.id !== room.id) {
+      throw new StorageError(404, "Room not found.");
+    }
+    if (valid) budget.remaining++;
+    return valid;
+  } finally {
+    passwordChecks--;
+  }
+}
+
+function route(handler: (req: Request, res: Response) => Promise<unknown>) {
+  return (req: Request, res: Response, next: (error: unknown) => void) => {
+    void handler(req, res).catch(next);
   };
 }
 
-export async function registerRoutes(app: Express): Promise<Server> {
-  // Rename a room
-  app.patch("/api/rooms/:tag", async (req, res) => {
-    try {
-      const oldTag = req.params.tag?.toUpperCase();
-      const { newTag } = req.body;
-      if (
-        !oldTag ||
-        !newTag ||
-        newTag.length !== 4 ||
-        !/^[A-Z0-9]{4}$/.test(newTag)
-      ) {
-        return res.status(400).json({
-          message: "Invalid new tag. Must be 4 alphanumeric characters.",
-        });
-      }
-      const renamedRoom = await storage.renameRoom(oldTag, newTag);
-      res.json({
-        message: "Room renamed successfully",
-        room: {
-          id: renamedRoom.id,
-          tag: renamedRoom.tag,
-          isLocked: renamedRoom.isLocked,
-          maxUsers: renamedRoom.maxUsers,
-          createdAt: renamedRoom.createdAt,
-        },
-      });
-    } catch (error: any) {
-      if (
-        error.message === "Room not found" ||
-        error.message === "Unauthorized" ||
-        error.message === "New tag already exists"
-      ) {
-        return res.status(400).json({ message: error.message });
-      }
-      console.error("Error renaming room:", error);
-      res.status(500).json({ message: "Internal server error" });
-    }
-  });
+function roomTag(req: Request): string {
+  const tag = req.params.tag?.toUpperCase();
+  if (!tag || !ROOM_TAG.test(tag)) throw new StorageError(400, "Room codes must be four letters or numbers.");
+  return tag;
+}
 
-  // Delete a room
-  app.delete("/api/rooms/:tag", async (req, res) => {
+async function getRoom(req: Request): Promise<Room> {
+  const room = await storage.getRoom(roomTag(req));
+  if (!room) throw new StorageError(404, "Room not found.");
+  return room;
+}
+
+async function requireAccess(req: Request, createIfMissing = false): Promise<Room> {
+  const tag = roomTag(req);
+  let room = await storage.getRoom(tag);
+  if (!room && createIfMissing) {
     try {
-      const tag = req.params.tag?.toUpperCase();
-      const room = await storage.getRoom(tag);
-      if (!room) {
-        return res.status(404).json({ message: "Room not found" });
-      }
-      await storage.deleteRoom(tag);
-      res.json({ message: "Room deleted successfully" });
+      room = await storage.createRoom({ tag, isLocked: false });
     } catch (error) {
-      console.error("Error deleting room:", error);
-      res.status(500).json({ message: "Internal server error" });
+      if (!(error instanceof StorageError) || error.status !== 409) throw error;
+      room = await storage.getRoom(tag);
     }
-  });
+  }
+  if (!room) throw new StorageError(404, "Room not found.");
+  if (canEnterRoom(room, req.get("x-room-access"))) return room;
 
-  // Room management routes
-  app.post("/api/rooms", async (req, res) => {
+  // Accept the original password header for existing API clients.
+  if (await checkPassword(req, room, req.get("x-room-password"))) return room;
+  throw new StorageError(401, "Room password required.");
+}
+
+async function requireManager(req: Request): Promise<Room> {
+  const room = await getRoom(req);
+  if (!acceptsRoomToken(room, "manage", req.get("x-room-owner"))) {
+    throw new StorageError(403, "Room owner access required.");
+  }
+  return room;
+}
+
+function expirationInfo(expiresAt?: Date | null) {
+  return {
+    expiresAt: expiresAt?.toISOString() ?? null,
+    minutesRemaining: expiresAt ? Math.max(0, Math.ceil((expiresAt.getTime() - Date.now()) / 60_000)) : null,
+  };
+}
+
+function describeRoom(room: Room) {
+  const { id, tag, isLocked, maxUsers, createdAt, expiresAt } = room;
+  return { id, tag, isLocked, maxUsers, createdAt, expiresAt, requiresPassword: !!isLocked };
+}
+
+function describeClip(clip?: Clipboard) {
+  return {
+    content: clip?.content ?? "",
+    updatedAt: clip?.updatedAt ?? new Date(),
+    expiresIn: expirationInfo(clip?.expiresAt),
+  };
+}
+
+function describeFile(file: FileMetadata) {
+  return {
+    fileId: file.id,
+    fileName: file.originalName,
+    fileSize: file.size,
+    mimetype: file.mimetype,
+    uploadedAt: file.uploadedAt,
+    ...expirationInfo(file.expiresAt),
+  };
+}
+
+async function getFile(room: Room, fileId: string) {
+  const file = (await storage.getFiles(room.tag)).find(file => file.id === fileId);
+  if (!file) throw new StorageError(404, "File not found.");
+  return file;
+}
+
+export function registerRoutes(
+  app: Express,
+  broadcast: (room: Room, event: RoomEvent) => void,
+  closeRoom: (room: Room) => void,
+) {
+  app.post("/api/rooms", route(async (req, res) => {
+    const data = roomInput.parse(req.body);
+    const room = await storage.createRoom({
+      ...data,
+      password: data.isLocked ? data.password : undefined,
+    });
+    res.json({ room: describeRoom(room), ownerToken: issueRoomToken(room, "manage") });
+  }));
+
+  app.get("/api/rooms/:tag", route(async (req, res) => {
+    res.json({ room: describeRoom(await getRoom(req)) });
+  }));
+
+  app.post("/api/rooms/:tag/validate", route(async (req, res) => {
+    const room = await getRoom(req);
+    const valid = !room.isLocked || await checkPassword(req, room, req.body?.password);
+    res.json(valid ? { valid, accessToken: issueRoomToken(room, "access") } : { valid });
+  }));
+
+  app.patch("/api/rooms/:tag", route(async (req, res) => {
+    const room = await requireManager(req);
+    const newTag = z.string().toUpperCase().regex(ROOM_TAG).parse(req.body?.newTag);
+    const renamed = await storage.renameRoom(room.tag, newTag);
+    closeRoom(room);
+    res.json({ message: "Room renamed successfully", room: describeRoom(renamed) });
+  }));
+
+  app.delete("/api/rooms/:tag", route(async (req, res) => {
+    const room = await requireManager(req);
+    await storage.deleteRoom(room.tag);
+    closeRoom(room);
+    res.json({ message: "Room deleted successfully" });
+  }));
+
+  app.get("/api/clip/:tag", route(async (req, res) => {
+    const room = await requireAccess(req, true);
+    res.json(describeClip(await storage.getClipboard(room.tag)));
+  }));
+
+  app.post("/api/clip/:tag", route(async (req, res) => {
+    const { content } = z.object({ content: z.string().max(MAX_CLIP_LENGTH) }).parse(req.body);
+    const room = await requireAccess(req, true);
+    const clip = await storage.createOrUpdateClipboard({ tag: room.tag, content });
+    broadcast(room, { type: content ? "clipboardUpdate" : "clipboardClear" });
+    res.json({ ...describeClip(clip), tag: room.tag, message: "Content saved successfully" });
+  }));
+
+  app.delete("/api/clip/:tag", route(async (req, res) => {
+    const room = await requireAccess(req);
+    await storage.deleteClipboard(room.tag);
+    broadcast(room, { type: "clipboardClear" });
+    res.json({ message: "Content deleted successfully" });
+  }));
+
+  app.post("/api/upload/:tag", route(async (req, res) => {
+    const room = await requireAccess(req, true);
+    if (activeUploads >= 4) throw new StorageError(503, "Uploads are busy. Try again shortly.");
+    activeUploads++;
     try {
-      const roomData = insertRoomSchema.parse(req.body);
-      const room = await storage.createRoom(roomData);
-
-      res.json({
-        message: "Room created successfully",
-        room: {
-          id: room.id,
-          tag: room.tag,
-          isLocked: room.isLocked,
-          maxUsers: room.maxUsers,
-          createdAt: room.createdAt,
-        },
-      });
-    } catch (error) {
-      if (error instanceof z.ZodError) {
-        return res
-          .status(400)
-          .json({ message: error.errors[0]?.message || "Invalid input" });
-      }
-      console.error("Error creating room:", error);
-      res.status(500).json({ message: "Internal server error" });
+      await readUpload(req, res);
+      if (!req.file) throw new StorageError(400, "Choose a file to upload.");
+      if ((await storage.getRoom(room.tag))?.id !== room.id) throw new StorageError(404, "Room no longer exists.");
+      const file = await storage.storeFile(room.tag, req.file);
+      broadcast(room, { type: "filesChanged" });
+      res.json({ ...describeFile(file), message: "File uploaded successfully" });
+    } finally {
+      activeUploads--;
     }
-  });
+  }));
 
-  app.get("/api/rooms/:tag", async (req, res) => {
-    try {
-      const tag = req.params.tag?.toUpperCase();
-      const room = await storage.getRoom(tag);
+  app.get("/api/files/:tag", route(async (req, res) => {
+    const room = await requireAccess(req);
+    const files = await storage.getFiles(room.tag);
+    res.json({
+      files: files.map(describeFile),
+      totalFiles: files.length,
+      totalSize: files.reduce((total, file) => total + file.size, 0),
+    });
+  }));
 
-      if (!room) {
-        return res.status(404).json({ message: "Room not found" });
-      }
+  app.get("/api/file/:tag/:fileId", route(async (req, res) => {
+    const room = await requireAccess(req);
+    res.json(describeFile(await getFile(room, req.params.fileId)));
+  }));
 
-      res.json({
-        room: {
-          id: room.id,
-          tag: room.tag,
-          isLocked: room.isLocked,
-          maxUsers: room.maxUsers,
-          createdAt: room.createdAt,
-          requiresPassword: !!room.password,
-        },
-      });
-    } catch (error) {
-      console.error("Error fetching room:", error);
-      res.status(500).json({ message: "Internal server error" });
-    }
-  });
+  app.get("/api/download/:tag/:fileId", route(async (req, res) => {
+    const room = await requireAccess(req);
+    const file = await getFile(room, req.params.fileId);
+    res.attachment(file.originalName).type("application/octet-stream").send(file.buffer);
+  }));
 
-  app.post("/api/rooms/:tag/validate", async (req, res) => {
-    try {
-      const tag = req.params.tag?.toUpperCase();
-      const { password } = req.body;
-
-      const room = await storage.getRoom(tag);
-      if (!room) {
-        return res.status(404).json({ message: "Room not found" });
-      }
-
-      if (!room.password) {
-        return res.json({ valid: true });
-      }
-
-      const isValid = await storage.validateRoomPassword(tag, password);
-      res.json({ valid: isValid });
-    } catch (error) {
-      console.error("Error validating room password:", error);
-      res.status(500).json({ message: "Internal server error" });
-    }
-  });
-
-
-  // Get clipboard content by tag
-  app.get("/api/clip/:tag", validateRoomAccess, async (req, res) => {
-    try {
-      const tag = req.params.tag?.toUpperCase();
-
-      if (!tag || tag.length !== 4 || !/^[A-Z0-9]{4}$/.test(tag)) {
-        return res.status(400).json({
-          message: "Invalid ClipTag. Must be 4 alphanumeric characters.",
-        });
-      }
-
-      const clipboard = await storage.getClipboard(tag);
-
-      if (!clipboard) {
-        // Return empty content instead of 404 for new rooms
-        return res.json({
-          content: "",
-          updatedAt: new Date(),
-          expiresIn: {
-            minutesRemaining: null,
-            expiresAt: null,
-          },
-        });
-      }
-
-      res.json({
-        content: clipboard.content,
-        updatedAt: clipboard.updatedAt,
-        expiresIn: getExpirationInfo(clipboard.expiresAt),
-      });
-    } catch (error) {
-      console.error("Error fetching clipboard:", error);
-      res.status(500).json({ message: "Internal server error" });
-    }
-  });
-
-  // Save or update clipboard content
-  app.post("/api/clip/:tag", validateRoomAccess, async (req, res) => {
-    try {
-      const tag = req.params.tag?.toUpperCase();
-
-      if (!tag || tag.length !== 4 || !/^[A-Z0-9]{4}$/.test(tag)) {
-        return res.status(400).json({
-          message: "Invalid ClipTag. Must be 4 alphanumeric characters.",
-        });
-      }
-
-      const contentSchema = z.object({
-        content: z
-          .string()
-          .max(10000, "Content too long. Maximum 10,000 characters."),
-      });
-
-      const { content } = contentSchema.parse(req.body);
-
-      const clipboard = await storage.createOrUpdateClipboard({
-        tag,
-        content,
-      });
-
-      // Broadcast real-time update to all clients in the room
-      if ((global as any).broadcastToRoom) {
-        (global as any).broadcastToRoom(tag, {
-          type: "clipboardUpdate",
-          content: clipboard.content,
-          updatedAt: clipboard.updatedAt,
-        });
-      }
-
-      res.json({
-        tag: clipboard.tag,
-        content: clipboard.content,
-        message: "Content saved successfully",
-      });
-    } catch (error) {
-      if (error instanceof z.ZodError) {
-        return res.status(400).json({
-          message: error.errors[0].message,
-        });
-      }
-      console.error("Error saving clipboard:", error);
-      res.status(500).json({ message: "Internal server error" });
-    }
-  });
-
-  // Delete clipboard content
-  app.delete("/api/clip/:tag", async (req, res) => {
-    try {
-      const tag = req.params.tag?.toUpperCase();
-
-      if (!tag || tag.length !== 4 || !/^[A-Z0-9]{4}$/.test(tag)) {
-        return res.status(400).json({
-          message: "Invalid ClipTag. Must be 4 alphanumeric characters.",
-        });
-      }
-
-      await storage.deleteClipboard(tag);
-
-      res.json({
-        message: "Content deleted successfully",
-      });
-    } catch (error) {
-      console.error("Error deleting clipboard:", error);
-      res.status(500).json({ message: "Internal server error" });
-    }
-  });
-
-  // File upload route
-  app.post(
-    "/api/upload/:tag",
-    validateRoomAccess,
-    upload.single("file"),
-    async (req, res) => {
-      try {
-        const tag = req.params.tag?.toUpperCase();
-
-        if (!tag || tag.length !== 4 || !/^[A-Z0-9]{4}$/.test(tag)) {
-          return res.status(400).json({
-            message: "Invalid ClipTag. Must be 4 alphanumeric characters.",
-          });
-        }
-
-        if (!req.file) {
-          return res.status(400).json({
-            message: "No file uploaded.",
-          });
-        }
-
-        // Don't delete existing files - allow multiple files per room
-        // await storage.deleteFile(tag);
-
-        const fileMetadata = await storage.storeFile(tag, req.file);
-
-        // Broadcast real-time update to all clients in the room
-        if ((global as any).broadcastToRoom) {
-          (global as any).broadcastToRoom(tag, {
-            type: "fileUpload",
-            fileName: fileMetadata.originalName,
-            fileSize: fileMetadata.size,
-            uploadedAt: fileMetadata.uploadedAt,
-          });
-        }
-
-        res.json({
-          message: "File uploaded successfully",
-          fileId: fileMetadata.id,
-          fileName: fileMetadata.originalName,
-          fileSize: fileMetadata.size,
-          uploadedAt: fileMetadata.uploadedAt,
-        });
-      } catch (error) {
-        console.error("Error uploading file:", error);
-        res.status(500).json({ message: "Internal server error" });
-      }
-    }
-  );
-
-  // Get files metadata route (multiple files per room)
-  app.get("/api/files/:tag", validateRoomAccess, async (req, res) => {
-    try {
-      const tag = req.params.tag?.toUpperCase();
-
-      if (!tag || tag.length !== 4 || !/^[A-Z0-9]{4}$/.test(tag)) {
-        return res.status(400).json({
-          message: "Invalid ClipTag. Must be 4 alphanumeric characters.",
-        });
-      }
-
-      const files = await storage.getFiles(tag);
-
-      if (!files || files.length === 0) {
-        return res.json({
-          files: [],
-          totalFiles: 0,
-          totalSize: 0,
-        });
-      }
-
-      // Return file info with expiration
-      const filesWithInfo = files.map((file) => {
-        return {
-          fileId: file.id,
-          fileName: file.originalName,
-          mimetype: file.mimetype,
-          fileSize: file.size,
-          uploadedAt: file.uploadedAt,
-          ...getExpirationInfo(file.expiresAt),
-        };
-      });
-
-      const totalSize = files.reduce((sum, file) => sum + file.size, 0);
-
-      res.json({
-        files: filesWithInfo,
-        totalFiles: files.length,
-        totalSize,
-      });
-    } catch (error) {
-      console.error("Error fetching files metadata:", error);
-      res.status(500).json({ message: "Internal server error" });
-    }
-  });
-
-  // Get single file metadata route
-  app.get("/api/file/:tag/:fileId", async (req, res) => {
-    try {
-      const tag = req.params.tag?.toUpperCase();
-      const fileId = req.params.fileId;
-
-      if (!tag || tag.length !== 4 || !/^[A-Z0-9]{4}$/.test(tag)) {
-        return res.status(400).json({
-          message: "Invalid ClipTag. Must be 4 alphanumeric characters.",
-        });
-      }
-
-      const files = await storage.getFiles(tag);
-      const file = files.find((f) => f.id === fileId);
-
-      if (!file) {
-        return res.status(404).json({
-          message: "File not found.",
-        });
-      }
-
-      res.json({
-        fileId: file.id,
-        fileName: file.originalName,
-        fileSize: file.size,
-        mimetype: file.mimetype,
-        uploadedAt: file.uploadedAt,
-        ...getExpirationInfo(file.expiresAt),
-      });
-    } catch (error) {
-      console.error("Error fetching file metadata:", error);
-      res.status(500).json({ message: "Internal server error" });
-    }
-  });
-
-  // File download route
-  app.get("/api/download/:tag/:fileId", async (req, res) => {
-    try {
-      const tag = req.params.tag?.toUpperCase();
-      const fileId = req.params.fileId;
-
-      if (!tag || tag.length !== 4 || !/^[A-Z0-9]{4}$/.test(tag)) {
-        return res.status(400).json({
-          message: "Invalid ClipTag. Must be 4 alphanumeric characters.",
-        });
-      }
-
-      const files = await storage.getFiles(tag);
-      const file = files.find((f) => f.id === fileId);
-
-      if (!file) {
-        return res.status(404).json({
-          message: "File not found.",
-        });
-      }
-
-      // Set appropriate headers for file download
-      res.setHeader("Content-Type", file.mimetype);
-      res.setHeader(
-        "Content-Disposition",
-        `attachment; filename="${file.originalName}"`
-      );
-      res.setHeader("Content-Length", file.size);
-
-      // Send the file buffer
-      res.send(file.buffer);
-
-      // Do NOT auto-delete after download so users can download it multiple times if needed.
-      // It will still be auto-deleted by the 15-minute cleanup interval.
-    } catch (error) {
-      console.error("Error downloading file:", error);
-      res.status(500).json({ message: "Internal server error" });
-    }
-  });
-
-  // Delete specific file by ID
-  app.delete("/api/file/:tag/:fileId", validateRoomAccess, async (req, res) => {
-    try {
-      const tag = req.params.tag?.toUpperCase();
-      const fileId = req.params.fileId;
-
-      if (!tag || tag.length !== 4 || !/^[A-Z0-9]{4}$/.test(tag)) {
-        return res.status(400).json({
-          message: "Invalid ClipTag. Must be 4 alphanumeric characters.",
-        });
-      }
-
-      if (!fileId) {
-        return res.status(400).json({
-          message: "File ID is required.",
-        });
-      }
-
-      await storage.deleteFileById(tag, fileId);
-
-      // Broadcast real-time update to all clients in the room
-      if ((global as any).broadcastToRoom) {
-        (global as any).broadcastToRoom(tag, {
-          type: "fileDelete",
-          fileId: fileId,
-        });
-      }
-
-      res.json({
-        message: "File deleted successfully",
-      });
-    } catch (error) {
-      console.error("Error deleting file:", error);
-      res.status(500).json({ message: "Internal server error" });
-    }
-  });
-
-  const httpServer = createServer(app);
-  return httpServer;
+  app.delete("/api/file/:tag/:fileId", route(async (req, res) => {
+    const room = await requireAccess(req);
+    await storage.deleteFileById(room.tag, req.params.fileId);
+    broadcast(room, { type: "filesChanged" });
+    res.json({ message: "File deleted successfully" });
+  }));
 }
