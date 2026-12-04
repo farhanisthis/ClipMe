@@ -153,10 +153,17 @@ export default function EnhancedFileUpload({ tag, accessToken }: { tag: string; 
     startTransfer("Uploading", file.name, "/api/upload/" + tag, form);
   }
 
+  const panel = "rounded-3xl border-0 shadow-2xl glass dark:glass-dark animate-fadeIn";
+
   return (
-    <div className="grid items-start gap-4 md:grid-cols-2">
-      <Card>
-        <CardHeader><CardTitle>Share a file</CardTitle></CardHeader>
+    <div className="grid items-start gap-4 sm:gap-6 lg:grid-cols-2">
+      <Card className={panel}>
+        <CardHeader className="rounded-t-3xl border-b border-slate-200/50 bg-gradient-to-r from-indigo-50/80 to-purple-50/80 dark:border-blue-700/30 dark:from-blue-900/30 dark:to-indigo-900/30">
+          <CardTitle className="flex items-center gap-3 text-lg sm:text-xl">
+            <span className="grid size-8 place-items-center rounded-xl bg-gradient-to-br from-indigo-500 to-purple-500 text-white shadow-lg"><Upload className="size-4" /></span>
+            Upload Files
+          </CardTitle>
+        </CardHeader>
         <CardContent className="space-y-4">
           <div className={"rounded-lg border-2 border-dashed p-5 text-center " + (dragOver ? "border-primary bg-primary/5" : "border-border")}
             onDragOver={event => { event.preventDefault(); setDragOver(true); }}
@@ -174,7 +181,7 @@ export default function EnhancedFileUpload({ tag, accessToken }: { tag: string; 
               upload(event.target.files?.[0]);
               event.target.value = "";
             }} />
-            <Button disabled={!!transfer} onClick={() => input.current?.click()}>
+            <Button className="rounded-xl bg-gradient-to-r from-indigo-500 to-purple-500 text-white" disabled={!!transfer} onClick={() => input.current?.click()}>
               <Upload className="mr-2 size-4" /> Choose file
             </Button>
             <p className="mt-2 text-sm text-muted-foreground">Or drop a file here. Up to {MAX_FILE_MIB} MB per file.</p>
@@ -192,9 +199,12 @@ export default function EnhancedFileUpload({ tag, accessToken }: { tag: string; 
           )}
         </CardContent>
       </Card>
-      <Card>
-        <CardHeader>
-          <CardTitle>Shared files</CardTitle>
+      <Card className={panel}>
+        <CardHeader className="rounded-t-3xl border-b border-slate-200/50 bg-gradient-to-r from-emerald-50/80 to-teal-50/80 dark:border-teal-700/30 dark:from-emerald-900/30 dark:to-teal-900/30">
+          <CardTitle className="flex items-center gap-3 text-lg sm:text-xl">
+            <span className="grid size-8 place-items-center rounded-xl bg-gradient-to-br from-emerald-500 to-teal-500 text-white shadow-lg"><FileText className="size-4" /></span>
+            Shared Files
+          </CardTitle>
           <p className="text-sm text-muted-foreground">{formatSize(totalSize)} of {MAX_ROOM_FILE_MIB} MB · {files.length} of {MAX_ROOM_FILES} files</p>
         </CardHeader>
         <CardContent>
