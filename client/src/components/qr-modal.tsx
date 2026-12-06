@@ -8,12 +8,13 @@ interface QRModalProps {
   isOpen: boolean;
   onClose: () => void;
   clipTag: string;
+  demoUrl?: string;
 }
 
-export default function QRModal({ isOpen, onClose, clipTag }: QRModalProps) {
+export default function QRModal({ isOpen, onClose, clipTag, demoUrl }: QRModalProps) {
   const { toast } = useToast();
   
-  const roomUrl = new URL("/room/" + clipTag, window.location.origin).href;
+  const roomUrl = demoUrl ?? new URL("/room/" + clipTag, window.location.origin).href;
 
   const handleCopyUrl = async () => {
     try {
@@ -33,10 +34,10 @@ export default function QRModal({ isOpen, onClose, clipTag }: QRModalProps) {
 
   return (
     <Dialog open={isOpen} onOpenChange={open => { if (!open) onClose(); }}>
-      <DialogContent className="max-w-sm w-full p-6 bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700">
+      <DialogContent className="max-w-sm w-[calc(100%-1rem)] max-h-[calc(100dvh-1rem)] overflow-auto p-3 sm:p-6 bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700">
         <DialogHeader className="flex items-center justify-between mb-6">
           <DialogTitle>Share room {clipTag}</DialogTitle>
-          <DialogDescription>Scan with your other device’s camera or copy the room link.</DialogDescription>
+          <DialogDescription>{demoUrl ? "Open this link to move this demo device to another browser. It replaces this device’s connection." : "Scan with your other device’s camera or copy the room link."}</DialogDescription>
         </DialogHeader>
         
         <div className="text-center">

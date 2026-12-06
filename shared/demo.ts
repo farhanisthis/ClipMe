@@ -1,7 +1,7 @@
 export const DEMO_ROOM = /^D-[A-F0-9]{32}$/;
 export const DEMO_TTL_MS = 30 * 60_000;
-export const DEMO_FILE_MIB = 2;
-export const DEMO_ROOM_FILE_MIB = 6;
+export const DEMO_FILE_MIB = 10;
+export const DEMO_ROOM_FILE_MIB = 20;
 export const DEMO_FILE_COUNT = 6;
 export const DEMO_CHANNEL = "clipme-demo/v1";
 export const SAMPLE_TEXT = "Hello! This message was shared between two devices using ClipMe.";

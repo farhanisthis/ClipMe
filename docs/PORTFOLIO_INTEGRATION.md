@@ -10,14 +10,14 @@ Set `CLIPME_DEMO_ORIGINS` on the ClipMe server to a comma-separated list of **ex
 
 From the portfolio page, send one JSON `POST /api/demo/sessions` to the ClipMe origin for each new exhibit instance. Use `credentials: "omit"`. The response contains `id`, `expiresAt` (Unix milliseconds), `resetToken`, and `frames.mobile` and `frames.desktop`. Set both iframe sources from the same response. One call per visitor creates an isolated room. Keep the response in memory. Treat the frame URLs and reset token as capabilities. Keep them out of analytics, logs, links shared with other visitors, and persistent browser storage.
 
-Frame URLs use `/embed/<session-id>?device=mobile|desktop&parent=<encoded-origin>#access=<device-token>`. Always use the returned URLs. The full opaque room ID is different from the short code displayed in the frame. The fragment carries each frame's access token and is excluded from HTTP requests and referrers. Both layouts respond to their actual iframe viewport. The laptop switches to side-by-side sender and receiver at 560 CSS pixels. On phones, the sender sits above the recent clip and earlier clips expand on demand.
+Frame URLs use `/embed/<session-id>?device=mobile|desktop&parent=<encoded-origin>#access=<device-token>`. Always use the returned URLs. The full opaque room ID is different from the short code displayed in the frame. The fragment carries each frame's access token and is excluded from HTTP requests and referrers. Both layouts respond to their actual iframe viewport. Both embed layouts use the standalone clipboard dashboard. The phone stacks the composer and clipboard and uses larger text. The laptop keeps the intro beside the composer and uses a wider clip grid.
 
 ```html
 <iframe id="phone" title="ClipMe phone"
-  sandbox="allow-scripts allow-same-origin allow-downloads"
+  sandbox="allow-scripts allow-same-origin allow-downloads allow-popups allow-popups-to-escape-sandbox"
   referrerpolicy="no-referrer"></iframe>
 <iframe id="laptop" title="ClipMe laptop"
-  sandbox="allow-scripts allow-same-origin allow-downloads"
+  sandbox="allow-scripts allow-same-origin allow-downloads allow-popups allow-popups-to-escape-sandbox"
   referrerpolicy="no-referrer"></iframe>
 ```
 
@@ -83,8 +83,8 @@ Every command contains `channel: "clipme-demo/v1"` a `type`, and `sessionId` fro
 
 | Command | Action |
 | --- | --- |
-| `load-sample-text` | Switch to Text Sharing and populate the fixed sample. The visitor presses **Sync now** to send. |
-| `prepare-sample-file` | Switch to Files and prepare the bundled `clipme-sample.txt`. The visitor presses **Send sample file** to upload it. |
+| `load-sample-text` | Switch to Text Sharing and populate the fixed sample. The visitor presses **Share** to send. |
+| `prepare-sample-file` | Switch to Files and prepare the bundled `clipme-sample.txt`. The visitor presses **Share** to upload it. |
 | `show-text` / `show-files` | Switch sharing views. |
 | `request-status` | Request the frame's current connection state. |
 | `reset-view` | Clear that frame's draft, transfer UI and prepared sample. Session reset uses the authenticated HTTP endpoint. |
@@ -102,9 +102,9 @@ The same interfaces support typing or pasting manually, choosing a local file, a
 
 ## Security and limits
 
-Demo IDs have 128 bits of randomness. Phone, laptop, and reset credentials have separate scopes. Standalone four-character room endpoints and ordinary rooms stay separate from these sessions. ClipMe sets `frame-ancestors` to the configured parent for an embed URL. Bootstrap and reset use exact-origin CORS and bounded rate limits. Room writes are rate-limited. Demos expire after 30 minutes and text and files after at most 15 minutes. Demos have separate upload concurrency and temporary file capacity, with 2 MiB per file, 6 MiB per room, and six files per room. Demo data lives in memory and goes away on reset, expiration, or server restart. Any copies saved to a device remain under that device's control.
+Demo IDs have 128 bits of randomness. Phone, laptop, and reset credentials have separate scopes. Standalone four-character room endpoints and ordinary rooms stay separate from these sessions. ClipMe sets `frame-ancestors` to the configured parent for an embed URL. Bootstrap and reset use exact-origin CORS and bounded rate limits. Room writes are rate-limited. Demos expire after 30 minutes and text and files after at most 15 minutes. Demos have separate upload concurrency and temporary file capacity, with 10 MiB per file, 20 MiB per room, and six files per room. Demo data lives in memory and goes away on reset, expiration, or server restart. Any copies saved to a device remain under that device's control.
 
-The iframe sandbox permits scripts, requests to ClipMe's own origin and user-triggered downloads. It grants no clipboard-read, camera, microphone or geolocation permissions. The portfolio should allow the ClipMe origin in its own `frame-src` and `connect-src` policies.
+The iframe sandbox permits scripts, requests to ClipMe's own origin and user-triggered downloads and external links. It grants no clipboard-read, camera, microphone or geolocation permissions. The portfolio should allow the ClipMe origin in its own `frame-src` and `connect-src` policies.
 
 ## Local preview and regression tests
 

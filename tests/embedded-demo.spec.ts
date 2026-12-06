@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { expect, test, type FrameLocator, type Page, type WebSocketRoute } from "@playwright/test";
-import { SAMPLE_FILE_NAME, SAMPLE_FILE_TEXT, SAMPLE_TEXT } from "../shared/demo";
+import { DEMO_FILE_MIB, SAMPLE_FILE_NAME, SAMPLE_FILE_TEXT, SAMPLE_TEXT } from "../shared/demo";
 
 const app = "http://127.0.0.1:5178";
 const portfolio = "http://127.0.0.1:5180";
@@ -14,8 +14,8 @@ async function connected(page: Page) {
 }
 
 async function sendText(frame: FrameLocator, text: string) {
-  await frame.getByRole("textbox", { name: "Send text" }).fill(text);
-  await frame.getByRole("button", { name: "Sync now" }).click();
+  await frame.getByRole("textbox", { name: "Text to share" }).fill(text);
+  await frame.getByRole("button", { name: "Share", exact: true }).click();
 }
 
 async function downloadSample(page: Page, frame: Pick<FrameLocator, "getByRole">) {
@@ -38,31 +38,84 @@ test("live transfer, sample preparation, reconnection, reset and visitor isolati
   const { phone, laptop } = clients(page);
 
   await page.getByRole("button", { name: "Load sample text" }).click();
-  await expect(phone.getByRole("textbox", { name: "Send text" })).toHaveValue(SAMPLE_TEXT);
+  await expect(phone.getByRole("textbox", { name: "Text to share" })).toHaveValue(SAMPLE_TEXT);
   await expect(laptop.getByText(SAMPLE_TEXT, { exact: true })).toHaveCount(0);
-  await phone.getByRole("button", { name: "Sync now" }).click();
-  await expect(laptop.getByRole("region", { name: "Received content" }).getByText(SAMPLE_TEXT, { exact: true })).toBeVisible();
+  const phoneComposer = phone.locator(".dash-composer");
+  const clipboardOffset = () => phoneComposer.evaluate(form => ({
+    composerHeight: Math.round(form.getBoundingClientRect().height),
+    clipboardTop: Math.round(document.querySelector(".dash-shared")!.getBoundingClientRect().top + scrollY),
+    shareWidth: Math.round(form.querySelector(".dash-primary")!.getBoundingClientRect().width),
+  }));
+  const beforeText = await clipboardOffset();
+  let releaseSend!: () => void;
+  const holdSend = new Promise<void>(resolve => { releaseSend = resolve; });
+  await page.route("**/api/clip/*", async route => {
+    if (route.request().method() === "POST") await holdSend;
+    await route.continue();
+  });
+  try {
+    await phone.getByRole("button", { name: "Share", exact: true }).click();
+    await expect(phone.getByRole("button", { name: "Sending…" })).toBeDisabled();
+    expect(await clipboardOffset()).toEqual(beforeText);
+    await expect(laptop.getByText(SAMPLE_TEXT, { exact: true })).toHaveCount(0);
+  } finally {
+    releaseSend();
+  }
+  await expect(phone.locator(".dash-primary")).toHaveAttribute("data-confirmed", "true");
+  expect(await clipboardOffset()).toEqual(beforeText);
+  await expect(laptop.getByRole("region", { name: "Shared Clipboard" }).getByText(SAMPLE_TEXT, { exact: true })).toBeVisible();
   await expect(laptop.getByText("New text received", { exact: true })).toBeVisible();
+  const arrival = laptop.getByRole("article").filter({ hasText: SAMPLE_TEXT });
+  await expect(arrival).toHaveAttribute("data-arrival", "true");
+  expect(await arrival.evaluate(card => getComputedStyle(card).animationName)).toBe("dash-arrival");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(await arrival.evaluate(card => getComputedStyle(card).animationName)).toBe("none");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await laptop.getByRole("button", { name: "Search clipboard" }).click();
+  await laptop.getByRole("textbox", { name: "Search shared clips" }).fill("missing");
+  await expect(laptop.getByText("No clips match this view.")).toBeVisible();
+  await laptop.getByRole("button", { name: "Search clipboard" }).click();
+  await laptop.getByRole("button", { name: "List view" }).click();
+  await expect(laptop.locator(".dash-collection")).toHaveAttribute("data-layout", "list");
+  await laptop.getByRole("button", { name: "Grid view" }).click();
 
   await sendText(laptop, "A real reply from the laptop.");
   await expect(phone.getByText("A real reply from the laptop.", { exact: true })).toBeVisible();
-  await phone.getByText("Earlier clips (1)", { exact: true }).click();
   await expect(phone.getByText(SAMPLE_TEXT, { exact: true })).toBeVisible();
   await page.screenshot({ path: info.outputPath("text-on-phone-and-laptop.png") });
 
   await page.getByRole("button", { name: "Prepare sample file" }).click();
-  const phoneSend = phone.getByRole("button", { name: "Send sample file" });
+  const phoneSend = phone.getByRole("button", { name: "Share", exact: true });
   const laptopDownload = laptop.getByRole("button", { name: "Download " + SAMPLE_FILE_NAME });
-  await expect(phoneSend).toBeVisible();
+  await expect(phone.getByText(SAMPLE_FILE_NAME, { exact: true })).toBeVisible();
+  await expect(phoneSend).toBeEnabled();
   await laptop.getByRole("button", { name: "Files", exact: true }).click();
   await expect(laptopDownload).toHaveCount(0);
-  await phoneSend.click();
+  const beforeFile = await clipboardOffset();
+  let releaseUpload!: () => void;
+  const holdUpload = new Promise<void>(resolve => { releaseUpload = resolve; });
+  await page.route("**/api/upload/*", async route => {
+    await holdUpload;
+    await route.continue();
+  });
+  try {
+    await phoneSend.click();
+    await expect(phone.getByRole("button", { name: "Uploading…" })).toBeDisabled();
+    await expect(phone.getByRole("progressbar", { name: "Transfer progress" })).toBeVisible();
+    expect(await clipboardOffset()).toEqual(beforeFile);
+  } finally {
+    releaseUpload();
+  }
   await expect(laptopDownload).toHaveCount(1);
+  await expect(phone.getByRole("button", { name: "Remove attachment" })).toHaveCount(0);
+  expect(await clipboardOffset()).toEqual(beforeFile);
+  await expect(laptop.getByRole("article").filter({ has: laptopDownload })).toHaveAttribute("data-arrival", "true");
   await downloadSample(page, laptop);
 
   await page.getByLabel("Device").selectOption("desktop");
   await page.getByRole("button", { name: "Prepare sample file" }).click();
-  await laptop.getByRole("button", { name: "Send sample file" }).click();
+  await expect(laptop.getByText(SAMPLE_FILE_NAME, { exact: true }).first()).toBeVisible();
+  await laptop.getByRole("button", { name: "Share", exact: true }).click();
   await expect(phone.getByRole("button", { name: "Download " + SAMPLE_FILE_NAME })).toHaveCount(2);
   await downloadSample(page, phone);
   await page.screenshot({ path: info.outputPath("files-on-phone-and-laptop.png") });
@@ -76,7 +129,7 @@ test("live transfer, sample preparation, reconnection, reset and visitor isolati
     expect(new URL(firstSource!).pathname).not.toBe(new URL(secondSource!).pathname);
     await expect(clients(second).phone.getByText("A real reply from the laptop.", { exact: true })).toHaveCount(0);
     await clients(second).phone.getByRole("button", { name: "Files", exact: true }).click();
-    await expect(clients(second).phone.getByText("Files added to the room will appear here.")).toBeVisible();
+    await expect(clients(second).phone.getByText("Shared clips will appear here.")).toBeVisible();
   } finally {
     await second.close();
   }
@@ -85,8 +138,8 @@ test("live transfer, sample preparation, reconnection, reset and visitor isolati
   await sockets[0].close({ code: 1012, reason: "Test reconnect" });
   await expect.poll(() => sockets.length).toBe(3);
   await connected(page);
-  await phone.getByRole("button", { name: "Text Sharing" }).click();
-  await laptop.getByRole("button", { name: "Text Sharing" }).click();
+  await phone.getByRole("button", { name: "All Clips" }).click();
+  await laptop.getByRole("button", { name: "All Clips" }).click();
   await sendText(phone, "Delivered after reconnect.");
   await expect(laptop.getByText("Delivered after reconnect.", { exact: true })).toBeVisible();
 
@@ -99,17 +152,17 @@ test("live transfer, sample preparation, reconnection, reset and visitor isolati
   expect((await request.get(app + oldPath.replace("/embed/", "/api/clip/"), { headers: { "x-room-access": oldToken } })).status()).toBe(404);
   await expect(clients(page).phone.getByText("Delivered after reconnect.", { exact: true })).toHaveCount(0);
   await clients(page).laptop.getByRole("button", { name: "Files", exact: true }).click();
-  await expect(clients(page).laptop.getByText("Files added to the room will appear here.")).toBeVisible();
+  await expect(clients(page).laptop.getByText("Shared clips will appear here.")).toBeVisible();
 });
 
-test("all eight iframe sizes keep sender and recent content accessible", async ({ page }, info) => {
+test("portfolio iframe sizes keep sender and recent content accessible", async ({ page }, info) => {
   await page.goto("/");
   await connected(page);
   const { phone, laptop } = clients(page);
   await sendText(phone, "Preview text from the phone.");
   await expect(laptop.getByText("Preview text from the phone.", { exact: true })).toBeVisible();
   const sizes = [
-    ["mobile", 280, 560], ["mobile", 320, 640], ["mobile", 360, 720], ["mobile", 390, 844],
+    ["mobile", 214, 440], ["mobile", 280, 560], ["mobile", 320, 640], ["mobile", 360, 720], ["mobile", 390, 844],
     ["desktop", 640, 400], ["desktop", 800, 500], ["desktop", 960, 600], ["desktop", 1120, 700],
   ] as const;
   for (const [id, width, height] of sizes) {
@@ -119,9 +172,36 @@ test("all eight iframe sizes keep sender and recent content accessible", async (
       node.setAttribute("height", String(size.height));
     }, { width, height });
     const frame = page.frameLocator("#" + id);
-    const layout = await frame.locator(".clipme-embed").evaluate(root => {
-      const send = root.querySelector(".embed-primary")!.getBoundingClientRect();
-      const recent = root.querySelector(".embed-receive")!.getBoundingClientRect();
+    if (width === 214) {
+      await expect(frame.getByRole("status").filter({ hasText: "Connected" })).toBeVisible();
+      await page.getByRole("button", { name: "Load sample text" }).click();
+      const draft = frame.getByRole("textbox", { name: "Text to share" });
+      await expect(draft).toHaveValue(SAMPLE_TEXT);
+      expect(await draft.evaluate(element => getComputedStyle(element).fontSize)).toBe("17px");
+      expect(await draft.evaluate(element => element.scrollHeight - element.clientHeight)).toBeLessThanOrEqual(1);
+      const room = await frame.locator(".dash-room").boundingBox();
+      const peers = await frame.locator(".dash-peers").boundingBox();
+      expect(room!.x + room!.width).toBeLessThan(peers!.x);
+      await expect(frame.getByRole("button", { name: "Share room" })).toBeVisible();
+      await expect(frame.getByRole("button", { name: "Toggle theme" })).toBeVisible();
+      await expect(frame.getByRole("button", { name: "Search clipboard" })).toBeVisible();
+      await expect(frame.getByRole("button", { name: "List view" })).toBeVisible();
+      const fit = await frame.locator(".room-dashboard").evaluate(root => ({
+        zoom: Number(getComputedStyle(root).zoom),
+        toolbarBottom: root.querySelector(".dash-view-tools")!.getBoundingClientRect().bottom,
+        headingTop: root.querySelector(".dash-shared h2")!.getBoundingClientRect().top,
+        filtersTop: root.querySelector(".dash-filters")!.getBoundingClientRect().top,
+        firstClipBottom: root.querySelector(".dash-card")!.getBoundingClientRect().bottom,
+      }));
+      expect(fit.zoom).toBeLessThan(1);
+      expect(fit.toolbarBottom).toBeLessThan(height);
+      expect(fit.headingTop).toBeLessThan(fit.toolbarBottom);
+      expect(fit.toolbarBottom).toBeLessThanOrEqual(fit.filtersTop);
+      expect(fit.firstClipBottom).toBeLessThan(height);
+    }
+    const layout = await frame.locator(".room-dashboard").evaluate(root => {
+      const send = root.querySelector(".dash-primary")!.getBoundingClientRect();
+      const recent = root.querySelector(".dash-shared")!.getBoundingClientRect();
       const text = root.querySelector("textarea")!.getBoundingClientRect();
       return { width: innerWidth, height: innerHeight, documentWidth: document.documentElement.scrollWidth,
         sendBottom: send.bottom, recentTop: recent.top, recentLeft: recent.left, textLeft: text.left };
@@ -130,26 +210,65 @@ test("all eight iframe sizes keep sender and recent content accessible", async (
     expect(layout.height).toBe(height);
     expect(layout.documentWidth).toBeLessThanOrEqual(width);
     expect(layout.sendBottom).toBeLessThan(height);
-    expect(layout.recentTop).toBeLessThan(height - 80);
-    if (id === "desktop") expect(layout.recentLeft).toBeGreaterThan(layout.textLeft);
-    else expect(layout.recentTop).toBeGreaterThan(layout.sendBottom);
-    if (width === 280 || width === 390 || width === 640 || width === 960) {
+    expect(layout.recentTop).toBeLessThan(height - 50);
+    expect(layout.recentTop).toBeGreaterThan(layout.sendBottom);
+    if (width === 214 || width === 280 || width === 390 || width === 640 || width === 960) {
       await iframe.screenshot({ path: info.outputPath(id + "-" + width + "x" + height + ".png") });
     }
   }
 });
 
-test("standalone room UI and existing text flow remain available", async ({ page }) => {
+test("standalone dashboard shares and filters real clips", async ({ page, browser }, info) => {
   await page.goto(app);
   await expect(page.getByRole("group", { name: "Enter your 4-character ClipTag" })).toBeVisible();
-  await page.goto(app + "/room/QA91");
-  await expect(page.getByText("Sender Window", { exact: true })).toBeVisible();
-  await page.getByRole("textbox", { name: "Text to share" }).fill("Standalone still works.");
-  await page.getByRole("button", { name: "Sync Now", exact: true }).click();
-  await expect(page.getByText("Standalone still works.", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "File Sharing" }).click();
-  await page.locator('input[type="file"]').setInputFiles({ name: SAMPLE_FILE_NAME, mimeType: "text/plain", buffer: Buffer.from(SAMPLE_FILE_TEXT) });
-  await downloadSample(page, page);
+  const tag = Math.random().toString(36).slice(2, 6).toUpperCase().padEnd(4, "0");
+  const url = app + "/room/" + tag;
+  await page.goto(url);
+  const remote = await browser.newPage();
+  try {
+    await remote.goto(url);
+    const grid = page.getByRole("region", { name: "Shared Clipboard" });
+    const remoteGrid = remote.getByRole("region", { name: "Shared Clipboard" });
+    const draft = page.getByRole("textbox", { name: "Text to share" });
+    const share = page.getByRole("button", { name: "Share", exact: true });
+    for (const text of ["Meeting at 5 PM. Bring the presentation.", "https://github.com/farhanisthis/clipme", "Hello from my laptop!"]) {
+      await draft.fill(text);
+      await share.click();
+      await expect(remoteGrid.getByText(text.replace("https://", ""), { exact: true })).toBeVisible();
+    }
+    await grid.getByRole("button", { name: "Links", exact: true }).click();
+    await expect(grid.getByRole("link", { name: "github.com/farhanisthis/clipme" })).toHaveAttribute("href", "https://github.com/farhanisthis/clipme");
+    await expect(grid.getByText("Hello from my laptop!")).toHaveCount(0);
+    await grid.getByRole("button", { name: "All Clips" }).click();
+    await grid.getByRole("button", { name: "Search clipboard" }).click();
+    await grid.getByRole("textbox", { name: "Search shared clips" }).fill("meeting");
+    await expect(grid.getByRole("article")).toHaveCount(1);
+    await grid.getByRole("button", { name: "Search clipboard" }).click();
+    await grid.getByRole("button", { name: "List view" }).click();
+    await expect(grid.locator(".dash-collection")).toHaveAttribute("data-layout", "list");
+    await grid.getByRole("button", { name: "Grid view" }).click();
+
+    const picker = page.locator('input[type="file"]');
+    await picker.setInputFiles({ name: SAMPLE_FILE_NAME, mimeType: "text/plain", buffer: Buffer.from(SAMPLE_FILE_TEXT) });
+    await expect(remoteGrid.getByRole("button", { name: "Download " + SAMPLE_FILE_NAME })).toHaveCount(0);
+    await share.click();
+    await downloadSample(remote, remote);
+    const pixel = await readFile(new URL("../client/public/logo.png", import.meta.url));
+    await picker.setInputFiles({ name: "preview.png", mimeType: "image/png", buffer: pixel });
+    await share.click();
+    await grid.getByRole("button", { name: "Images", exact: true }).click();
+    const preview = grid.getByRole("img", { name: "preview.png" });
+    await expect(preview).toBeVisible();
+    await expect.poll(() => preview.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+    await grid.getByRole("button", { name: "All Clips" }).click();
+    await expect(page.getByText("File shared with the room.")).toHaveCount(0, { timeout: 12_000 });
+    await page.screenshot({ path: info.outputPath("clipme-standalone-dashboard.png") });
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await page.locator(".room-dashboard").evaluate(root => root.scrollWidth)).toBeLessThanOrEqual(390);
+    await page.screenshot({ path: info.outputPath("clipme-standalone-mobile.png"), fullPage: true });
+  } finally {
+    await remote.close();
+  }
 });
 
 test("bootstrap, framing and room capabilities are scoped", async ({ request }) => {
@@ -170,10 +289,18 @@ test("bootstrap, framing and room capabilities are scoped", async ({ request }) 
   const other = await (await create(portfolio)).json();
   expect((await request.get(app + "/api/clip/" + other.id, { headers: { "x-room-access": access } })).status()).toBe(401);
   expect((await request.post(start + "/" + session.id + "/reset", { headers: { Origin: portfolio }, data: { resetToken: access } })).status()).toBe(403);
-  const large = Buffer.alloc(2 * 1024 * 1024 + 1);
-  const upload = await request.post(app + "/api/upload/" + session.id, {
+  const maxBytes = DEMO_FILE_MIB * 1024 * 1024;
+  const upload = (size: number) => request.post(app + "/api/upload/" + session.id, {
     headers: { "x-room-access": access },
-    multipart: { file: { name: "oversize.txt", mimeType: "text/plain", buffer: large } },
+    multipart: { file: { name: "boundary.bin", mimeType: "application/octet-stream", buffer: Buffer.alloc(size) } },
   });
-  expect(upload.status()).toBe(413);
+  expect((await upload(maxBytes + 1)).status()).toBe(413);
+  for (let i = 0; i < 2; i++) {
+    const accepted = await upload(maxBytes);
+    expect(accepted.status()).toBe(200);
+    expect((await accepted.json()).fileSize).toBe(maxBytes);
+  }
+  const overRoomQuota = await upload(1);
+  expect(overRoomQuota.status()).toBe(413);
+  expect((await overRoomQuota.json()).message).toContain("Room file quota reached");
 });

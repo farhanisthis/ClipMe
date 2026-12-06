@@ -10,9 +10,10 @@ export default defineConfig({
   webServer: [
     {
       command: "node dist/index.js",
+      reuseExistingServer: process.env.CLIPME_REUSE_LOCAL === "1",
       url: "http://127.0.0.1:5178",
       env: { NODE_ENV: "production", PORT: "5178", CLIPME_DEMO_ORIGINS: "http://127.0.0.1:5180" },
     },
-    { command: "node tests/portfolio-host.mjs", url: "http://127.0.0.1:5180" },
+    { command: "node tests/portfolio-host.mjs", url: "http://127.0.0.1:5180", reuseExistingServer: process.env.CLIPME_REUSE_LOCAL === "1" },
   ],
 });

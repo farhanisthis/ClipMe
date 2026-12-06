@@ -1,0 +1,34 @@
+.room-dashboard,
+.clipme-embed {
+  --base:#eff6ff;
+  --canvas:linear-gradient(135deg,#eff6ff,#faf5ff 55%,#fdf2f8);
+  --panel:#ffffffd9;
+  --panel-alt:#eef2ff;
+  --line:#cbd5f1;
+  --text:#17213c;
+  --muted:#475569;
+  --accent:#4338ca;
+  --accent-purple:#7e22ce;
+  --action:linear-gradient(110deg,#4f46e5,#7e22ce);
+  --glow-blue:#3b82f626;
+  --glow-purple:#a855f72a;
+  --green:#237844;
+  --track:#dbe4f5;
+}
+
+.dark .room-dashboard,
+.dark .clipme-embed {
+  --base:#0f172a;
+  --canvas:linear-gradient(135deg,#172554,#0f172a 52%,#1e1b4b);
+  --panel:#1b2845e8;
+  --panel-alt:#25325b;
+  --line:#3d4c76;
+  --text:#f3f6ff;
+  --muted:#c4cee4;
+  --accent:#a5b4fc;
+  --accent-purple:#d8b4fe;
+  --glow-blue:#2563eb36;
+  --glow-purple:#9333ea30;
+  --green:#86efac;
+  --track:#435477;
+}
