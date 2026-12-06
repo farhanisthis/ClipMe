@@ -22,13 +22,14 @@ function Router() {
 
 function App() {
   const [embedded] = useRoute("/embed/:tag");
+  const [room] = useRoute("/room/:tag");
   return (
-    <ThemeProvider defaultTheme={embedded ? "dark" : "system"} persist={!embedded} storageKey="clipme-ui-theme">
+    <ThemeProvider defaultTheme={embedded || room ? "light" : "system"} persist={!embedded} storageKey="clipme-ui-theme">
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
           {!embedded && <Toaster />}
           <Router />
-          {!embedded && <Watermark />}
+          {!embedded && !room && <Watermark />}
         </TooltipProvider>
       </QueryClientProvider>
     </ThemeProvider>

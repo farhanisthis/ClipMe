@@ -28,13 +28,16 @@ export function ThemeProvider({
   persist = true,
   ...props
 }: ThemeProviderProps) {
-  const [theme, setTheme] = useState<Theme>(
+  const [selectedTheme, setTheme] = useState<Theme | undefined>(
     () => {
-      if (!persist) return defaultTheme;
-      try { return (localStorage.getItem(storageKey) as Theme) || defaultTheme; }
-      catch { return defaultTheme; }
+      if (!persist) return;
+      try {
+        const saved = localStorage.getItem(storageKey);
+        if (saved === "light" || saved === "dark" || saved === "system") return saved;
+      } catch { /* Fall back to the current page's default. */ }
     }
   );
+  const theme = selectedTheme ?? defaultTheme;
 
   useEffect(() => {
     const root = window.document.documentElement;

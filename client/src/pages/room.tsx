@@ -305,7 +305,7 @@ function RoomView({ tag, embed }: { tag: string; embed?: EmbedOptions }) {
         device={device} sampleRequest={sampleRequest} requestedFilter={requestedFilter}
         notice={embed ? demoNotice : undefined} onNotice={embed ? setDemoNotice : undefined}
         onDemoEvent={embed ? event => postDemoEvent(embed, event) : undefined}
-      connectionText={connectionText} userCount={userCount} busy={busy} sending={sync.isPending} textSharedAt={textSharedAt} now={now} gate={gate}
+      connectionText={connectionText} busy={busy} sending={sync.isPending} textSharedAt={textSharedAt} now={now} gate={gate}
       draft={draft} setDraft={setDraft} clips={visibleClips} copy={copy}
       send={() => { if (!busy && (!embed || isConnected) && draft.trim()) sync.mutate(draft); }}
         shareRoom={() => setShareOpen(true)} clear={() => clear.mutate()} />
