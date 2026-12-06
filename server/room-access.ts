@@ -2,7 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Room } from "@shared/schema";
 
 const secret = randomBytes(32);
-type Permission = "access" | "manage";
+type Permission = "access" | "manage" | "demo-mobile" | "demo-desktop";
 
 export function issueRoomToken(room: Room, permission: Permission): string {
   return createHmac("sha256", secret).update(permission + ":" + room.id).digest("hex");

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Clock, Download, FileText, Trash2, Upload } from "lucide-react";
+import { DEMO_FILE_COUNT, DEMO_FILE_MIB, DEMO_ROOM_FILE_MIB, SAMPLE_FILE_NAME, SAMPLE_FILE_TEXT, type DemoEvent } from "@shared/demo";
 import { MAX_FILE_MIB, MAX_ROOM_FILE_MIB, MAX_ROOM_FILES, MEBIBYTE } from "@shared/room";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -42,9 +43,19 @@ function responseError(blob: Blob, status: number) {
   });
 }
 
-export default function EnhancedFileUpload({ tag, accessToken }: { tag: string; accessToken: string | null }) {
+interface FileUploadProps {
+  tag: string;
+  accessToken: string | null;
+  embedded?: boolean;
+  sampleRequest?: number;
+  onDemoEvent?: (event: DemoEvent) => void;
+  onNotice?: (message: string) => void;
+}
+
+export default function EnhancedFileUpload({ tag, accessToken, embedded = false, sampleRequest = 0, onDemoEvent, onNotice }: FileUploadProps) {
   const { toast } = useToast();
   const [transfer, setTransfer] = useState<Transfer | null>(null);
+  const [samplePrepared, setSamplePrepared] = useState(sampleRequest > 0);
   const [dragOver, setDragOver] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const request = useRef<XMLHttpRequest | null>(null);
@@ -59,9 +70,16 @@ export default function EnhancedFileUpload({ tag, accessToken }: { tag: string; 
       return response.json();
     },
   });
-  const now = useExpiryClock(!!filesQuery.data?.files.length);
+  const now = Math.max(useExpiryClock(!!filesQuery.data?.files.length), Date.now());
   const files = filesQuery.data?.files.filter(file => Date.parse(file.expiresAt) > now) ?? [];
+  const maxFileMiB = embedded ? DEMO_FILE_MIB : MAX_FILE_MIB;
+  const maxRoomMiB = embedded ? DEMO_ROOM_FILE_MIB : MAX_ROOM_FILE_MIB;
+  const maxFiles = embedded ? DEMO_FILE_COUNT : MAX_ROOM_FILES;
   const totalSize = files.reduce((total, file) => total + file.fileSize, 0);
+
+  useEffect(() => {
+    if (sampleRequest > 0) setSamplePrepared(true);
+  }, [sampleRequest]);
 
   useEffect(() => {
     return () => {
@@ -77,6 +95,11 @@ export default function EnhancedFileUpload({ tag, accessToken }: { tag: string; 
     }
   }, [now, tag, accessToken, filesQuery.data]);
 
+  function notify(message: string, error = false) {
+    if (onNotice) onNotice(message);
+    else toast({ description: message, variant: error ? "destructive" : "default" });
+  }
+
   const remove = useMutation({
     mutationFn: async (fileId: string) => {
       await apiRequest("DELETE", "/api/file/" + tag + "/" + fileId, undefined, headers);
@@ -85,9 +108,9 @@ export default function EnhancedFileUpload({ tag, accessToken }: { tag: string; 
       queryClient.setQueryData<FileList>(filesKey, data =>
         data && { ...data, files: data.files.filter(file => file.fileId !== fileId) });
       void queryClient.invalidateQueries({ queryKey: filesKey });
-      toast({ description: "File removed from the room." });
+      notify("File removed from the room.");
     },
-    onError: error => toast({ description: error.message, variant: "destructive" }),
+    onError: error => notify(error.message, true),
   });
 
   function startTransfer(action: Transfer["action"], name: string, url: string, body?: FormData) {
@@ -108,7 +131,10 @@ export default function EnhancedFileUpload({ tag, accessToken }: { tag: string; 
     }
 
     function fail(message: string) {
-      if (finish()) toast({ description: message, variant: "destructive" });
+      if (finish()) {
+        notify(message, true);
+        onDemoEvent?.({ type: "transfer-failed" });
+      }
     }
 
     const progressTarget = body ? xhr.upload : xhr;
@@ -127,7 +153,9 @@ export default function EnhancedFileUpload({ tag, accessToken }: { tag: string; 
       if (!finish()) return;
       if (body) {
         void queryClient.invalidateQueries({ queryKey: filesKey });
-        toast({ description: "File shared with the room." });
+        if (name === SAMPLE_FILE_NAME) setSamplePrepared(false);
+        notify("File shared with the room.");
+        onDemoEvent?.({ type: "file-sent" });
         return;
       }
       const objectUrl = URL.createObjectURL(xhr.response);
@@ -144,8 +172,8 @@ export default function EnhancedFileUpload({ tag, accessToken }: { tag: string; 
 
   function upload(file?: File) {
     if (!file || request.current) return;
-    if (file.size > MAX_FILE_MIB * MEBIBYTE) {
-      toast({ description: "Choose a file up to " + MAX_FILE_MIB + " MB.", variant: "destructive" });
+    if (file.size > maxFileMiB * MEBIBYTE) {
+      notify("Choose a file up to " + maxFileMiB + " MB.", true);
       return;
     }
     const form = new FormData();
@@ -156,23 +184,23 @@ export default function EnhancedFileUpload({ tag, accessToken }: { tag: string; 
   const panel = "rounded-3xl border-0 shadow-2xl glass dark:glass-dark animate-fadeIn";
 
   return (
-    <div className="grid items-start gap-4 sm:gap-6 lg:grid-cols-2">
-      <Card className={panel}>
+    <div className={embedded ? "embed-file-grid" : "grid items-start gap-4 sm:gap-6 lg:grid-cols-2"}>
+      <Card className={embedded ? "embed-panel embed-file-panel" : panel}>
         <CardHeader className="rounded-t-3xl border-b border-slate-200/50 bg-gradient-to-r from-indigo-50/80 to-purple-50/80 dark:border-blue-700/30 dark:from-blue-900/30 dark:to-indigo-900/30">
           <CardTitle className="flex items-center gap-3 text-lg sm:text-xl">
             <span className="grid size-8 place-items-center rounded-xl bg-gradient-to-br from-indigo-500 to-purple-500 text-white shadow-lg"><Upload className="size-4" /></span>
             Upload Files
           </CardTitle>
         </CardHeader>
-        <CardContent className="space-y-4">
-          <div className={"rounded-lg border-2 border-dashed p-5 text-center " + (dragOver ? "border-primary bg-primary/5" : "border-border")}
+        <CardContent className={embedded ? "embed-file-body" : "space-y-4"}>
+          <div className={(embedded ? "embed-drop " : "rounded-lg border-2 border-dashed p-5 text-center ") + (dragOver ? "border-primary bg-primary/5" : "border-border")}
             onDragOver={event => { event.preventDefault(); setDragOver(true); }}
             onDragLeave={() => setDragOver(false)}
             onDrop={event => {
               event.preventDefault();
               setDragOver(false);
               if (event.dataTransfer.files.length > 1) {
-                toast({ description: "Drop one file at a time.", variant: "destructive" });
+                notify("Drop one file at a time.", true);
                 return;
               }
               upload(event.dataTransfer.files[0]);
@@ -184,8 +212,17 @@ export default function EnhancedFileUpload({ tag, accessToken }: { tag: string; 
             <Button className="rounded-xl bg-gradient-to-r from-indigo-500 to-purple-500 text-white" disabled={!!transfer} onClick={() => input.current?.click()}>
               <Upload className="mr-2 size-4" /> Choose file
             </Button>
-            <p className="mt-2 text-sm text-muted-foreground">Or drop a file here. Up to {MAX_FILE_MIB} MB per file.</p>
+            <p className="mt-2 text-sm text-muted-foreground">Or drop a file here. Up to {maxFileMiB} MB per file.</p>
           </div>
+          {embedded && samplePrepared && (
+            <div className="embed-prepared">
+              <p>{SAMPLE_FILE_NAME} is ready to send.</p>
+              <Button className="embed-primary" disabled={!!transfer} onClick={() =>
+                upload(new File([SAMPLE_FILE_TEXT], SAMPLE_FILE_NAME, { type: "text/plain" }))}>
+                Send sample file
+              </Button>
+            </div>
+          )}
           {transfer && (
             <div role="status" className="space-y-2 rounded-md border p-3 text-sm">
               <p className="break-words">{transfer.action} {transfer.name}{transfer.progress !== null && " · " + transfer.progress + "%"}</p>
@@ -199,15 +236,15 @@ export default function EnhancedFileUpload({ tag, accessToken }: { tag: string; 
           )}
         </CardContent>
       </Card>
-      <Card className={panel}>
+      <Card className={embedded ? "embed-panel embed-file-panel" : panel}>
         <CardHeader className="rounded-t-3xl border-b border-slate-200/50 bg-gradient-to-r from-emerald-50/80 to-teal-50/80 dark:border-teal-700/30 dark:from-emerald-900/30 dark:to-teal-900/30">
           <CardTitle className="flex items-center gap-3 text-lg sm:text-xl">
             <span className="grid size-8 place-items-center rounded-xl bg-gradient-to-br from-emerald-500 to-teal-500 text-white shadow-lg"><FileText className="size-4" /></span>
             Shared Files
           </CardTitle>
-          <p className="text-sm text-muted-foreground">{formatSize(totalSize)} of {MAX_ROOM_FILE_MIB} MB · {files.length} of {MAX_ROOM_FILES} files</p>
+          <p className="text-sm text-muted-foreground">{formatSize(totalSize)} of {maxRoomMiB} MB · {files.length} of {maxFiles} files</p>
         </CardHeader>
-        <CardContent>
+        <CardContent className={embedded ? "embed-file-body" : undefined}>
           {filesQuery.isError ? (
             <div className="space-y-2 text-sm">
               <p>{filesQuery.error.message}</p>

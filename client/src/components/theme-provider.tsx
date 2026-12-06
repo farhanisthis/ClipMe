@@ -6,6 +6,7 @@ type ThemeProviderProps = {
   children: React.ReactNode;
   defaultTheme?: Theme;
   storageKey?: string;
+  persist?: boolean;
 };
 
 type ThemeProviderState = {
@@ -24,10 +25,15 @@ export function ThemeProvider({
   children,
   defaultTheme = "system",
   storageKey = "clipme-ui-theme",
+  persist = true,
   ...props
 }: ThemeProviderProps) {
   const [theme, setTheme] = useState<Theme>(
-    () => (localStorage.getItem(storageKey) as Theme) || defaultTheme
+    () => {
+      if (!persist) return defaultTheme;
+      try { return (localStorage.getItem(storageKey) as Theme) || defaultTheme; }
+      catch { return defaultTheme; }
+    }
   );
 
   useEffect(() => {
@@ -66,7 +72,10 @@ export function ThemeProvider({
   const value = {
     theme,
     setTheme: (theme: Theme) => {
-      localStorage.setItem(storageKey, theme);
+      if (persist) {
+        try { localStorage.setItem(storageKey, theme); }
+        catch { /* Theme changes still apply for this page. */ }
+      }
       setTheme(theme);
     },
   };

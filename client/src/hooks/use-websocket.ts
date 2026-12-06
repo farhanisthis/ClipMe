@@ -7,6 +7,7 @@ export function useWebSocket(
   room: string | null,
   accessToken: string | null = null,
   onEvent?: (event: RoomEvent) => void,
+  retryKey = 0,
 ) {
   const [status, setStatus] = useState<ConnectionStatus>("connecting");
   const [userCount, setUserCount] = useState(0);
@@ -72,7 +73,7 @@ export function useWebSocket(
         if (disposed) return;
         setUserCount(0);
         if (event.code === 4401) setStatus("locked");
-        else if (event.code === 4404) setStatus("closed");
+        else if (event.code === 4404 || event.code === 4410) setStatus("closed");
         else if (event.code === 4409) {
           setStatus("full");
           retry = window.setTimeout(connect, 10_000);
@@ -95,7 +96,7 @@ export function useWebSocket(
       window.removeEventListener("online", handleOnline);
       socket?.close();
     };
-  }, [room, accessToken]);
+  }, [room, accessToken, retryKey]);
 
   return { status, isConnected: !!room && status === "connected", userCount, lastMessage };
 }

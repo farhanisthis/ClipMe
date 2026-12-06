@@ -1,3 +1,4 @@
+import { DEMO_FILE_COUNT } from "@shared/demo";
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import { test } from "node:test";
@@ -98,4 +99,28 @@ test("an expired room cannot be reused with old access tokens or shared data", a
   assert.equal(acceptsRoomToken(next, "access", issueRoomToken(previous, "access")), false);
   assert.equal(await storage.getClipboard("AGED"), undefined);
   assert.deepEqual(await storage.getFiles("AGED"), []);
+});
+
+test("demo transfers respect isolated quotas and end when the session expires", async t => {
+  const storage = new MemStorage();
+  const tag = "D-" + "A".repeat(32);
+  const now = t.mock.method(Date, "now", () => 1_000_000);
+  const expiresAt = new Date(1_060_000);
+  await storage.createRoom({ tag, isLocked: true, expiresAt });
+  const clip = await storage.createOrUpdateClipboard({ tag, content: "Demo clip" });
+  assert.equal(clip.expiresAt?.getTime(), expiresAt.getTime());
+
+  for (let i = 0; i < DEMO_FILE_COUNT; i++) {
+    const file = await storage.storeFile(tag, upload(4));
+    assert.equal(file.expiresAt.getTime(), expiresAt.getTime());
+  }
+  await assert.rejects(storage.storeFile(tag, upload(4)), { status: 413 });
+  await storage.storeFile("LIVE", upload(4));
+
+  now.mock.mockImplementation(() => expiresAt.getTime());
+  storage.cleanup();
+  assert.equal(await storage.getRoom(tag), undefined);
+  assert.equal(await storage.getClipboard(tag), undefined);
+  assert.deepEqual(await storage.getFiles(tag), []);
+  assert.equal((await storage.getFiles("LIVE")).length, 1);
 });

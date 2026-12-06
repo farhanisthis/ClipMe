@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useRoute } from "wouter";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ClipboardPaste, Clock, Copy, Download, Edit3, Eye, FileText, Lock, RefreshCw, Share2, Trash2, Users, Wifi, WifiOff } from "lucide-react";
+import { DEMO_ROOM, SAMPLE_TEXT, type DemoEvent } from "@shared/demo";
+import { postDemoEvent, readDemoCommand, type EmbedOptions } from "@/lib/demo-bridge";
+import { EmbeddedRoom } from "@/components/embedded-room";
 import { MAX_CLIP_LENGTH, ROOM_TAG, type RoomEvent } from "@shared/room";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -19,6 +22,7 @@ import { ThemeToggle } from "@/components/theme-toggle";
 
 interface Clip {
   content: string;
+  roomExpiresAt?: string;
   updatedAt: string;
   expiresIn: { expiresAt: string | null };
 }
@@ -44,15 +48,36 @@ export default function Room() {
   return <RoomView key={tag} tag={tag} />;
 }
 
-function RoomView({ tag }: { tag: string }) {
+export function EmbeddedRoomRoute() {
+  const [, params] = useRoute("/embed/:tag");
+  const tag = params?.tag ?? "";
+  const query = new URLSearchParams(window.location.search);
+  const device = query.get("device");
+  const parentOrigin = query.get("parent");
+  const accessToken = new URLSearchParams(window.location.hash.slice(1)).get("access");
+  if (!DEMO_ROOM.test(tag) || (device !== "mobile" && device !== "desktop") || !parentOrigin
+      || !accessToken || !/^[a-f0-9]{64}$/.test(accessToken)) {
+    return <main className="clipme-embed"><p>This demo link is incomplete. Open a new demo from the portfolio.</p></main>;
+  }
+  return <RoomView key={tag + ":" + device} tag={tag} embed={{ device, parentOrigin, accessToken, sessionId: tag }} />;
+}
+
+function RoomView({ tag, embed }: { tag: string; embed?: EmbedOptions }) {
   const { toast } = useToast();
   const [, navigate] = useLocation();
   const [draft, setDraft] = useState("");
-  const [access, setAccess] = useState<{ token: string; version: number } | null>(null);
+  const [access, setAccess] = useState<{ token: string; version: number } | null>(() =>
+    embed ? { token: embed.accessToken, version: 1 } : null);
   const [history, setHistory] = useState<Clip[]>([]);
   const [shareOpen, setShareOpen] = useState(false);
   const [showFileSharing, setShowFileSharing] = useState(false);
   const [roomClosed, setRoomClosed] = useState(false);
+  const [sampleRequest, setSampleRequest] = useState(0);
+  const [viewVersion, setViewVersion] = useState(0);
+  const [reconnectKey, setReconnectKey] = useState(0);
+  const [demoNotice, setDemoNotice] = useState("");
+  const [arrival, setArrival] = useState(0);
+  const hadPeer = useRef(false);
   const draftRef = useRef<HTMLTextAreaElement>(null);
   const hasJoined = useRef(false);
 
@@ -73,18 +98,27 @@ function RoomView({ tag }: { tag: string }) {
     },
   });
   const latest = clipQuery.data ?? emptyClip;
-  const now = useExpiryClock(!!latest.content || history.length > 0);
-  const current = latest.content && expiry(latest) > Math.max(now, Date.now()) ? latest : null;
+  const now = Math.max(useExpiryClock(!!latest.roomExpiresAt || !!latest.content || history.length > 0), Date.now());
+  const current = latest.content && expiry(latest) > now ? latest : null;
   const requirePassword = clipQuery.error instanceof ApiError && clipQuery.error.status === 401;
 
   function handleRoomEvent(event: RoomEvent) {
+    if (embed && event.type === "clipboardUpdate" && event.actor && event.actor !== embed.device) {
+      setArrival(value => value + 1);
+      setDemoNotice("New text received");
+      postDemoEvent(embed, { type: "text-received" });
+    }
+    if (embed && event.type === "filesChanged" && event.action === "upload" && event.actor && event.actor !== embed.device) {
+      setDemoNotice("New file received");
+      postDemoEvent(embed, { type: "file-received" });
+    }
     if (event.type === "joined") {
       if (hasJoined.current) setHistory([]);
       hasJoined.current = true;
     }
     if (event.type === "clipboardClear") {
       setHistory([]);
-      queryClient.setQueryData(clipKey, emptyClip);
+      queryClient.setQueryData<Clip>(clipKey, previous => ({ ...emptyClip, roomExpiresAt: previous?.roomExpiresAt }));
     }
     if (event.type === "joined" || event.type === "clipboardUpdate" || event.type === "clipboardClear") {
       void queryClient.invalidateQueries({ queryKey: clipKey });
@@ -95,11 +129,11 @@ function RoomView({ tag }: { tag: string }) {
   }
 
   const { status, userCount, isConnected } = useWebSocket(
-    !roomClosed && !requirePassword && (clipQuery.isSuccess || !!clipQuery.data) ? tag : null, accessToken, handleRoomEvent,
+    !roomClosed && !requirePassword && (clipQuery.isSuccess || !!clipQuery.data) ? tag : null, accessToken, handleRoomEvent, reconnectKey,
   );
 
   useEffect(() => {
-    if (status === "closed") {
+    if (!roomClosed && (status === "closed" || (latest.roomExpiresAt && Date.parse(latest.roomExpiresAt) <= now))) {
       setRoomClosed(true);
       setDraft("");
       setHistory([]);
@@ -107,7 +141,7 @@ function RoomView({ tag }: { tag: string }) {
       queryClient.setQueryData(["/api/clip", tag, accessVersion], emptyClip);
       queryClient.removeQueries({ queryKey: ["/api/files", tag] });
     }
-  }, [status, tag, accessVersion]);
+  }, [status, tag, accessVersion, latest.roomExpiresAt, now, roomClosed]);
 
   useEffect(() => {
     if (requirePassword) setHistory([]);
@@ -129,7 +163,7 @@ function RoomView({ tag }: { tag: string }) {
   useEffect(() => {
     if (latest.content && expiry(latest) <= now) {
       queryClient.setQueryData(["/api/clip", tag, accessVersion], current =>
-        current === latest ? { ...emptyClip, updatedAt: latest.updatedAt } : current);
+        current === latest ? { ...emptyClip, updatedAt: latest.updatedAt, roomExpiresAt: latest.roomExpiresAt } : current);
     }
     setHistory(previous => {
       const active = previous.filter(item => expiry(item) > now);
@@ -138,7 +172,9 @@ function RoomView({ tag }: { tag: string }) {
   }, [now, latest, tag, accessVersion]);
 
   function reportError(error: Error) {
-    toast({ description: error.message, variant: "destructive" });
+    if (embed) setDemoNotice(error.message);
+    else toast({ description: error.message, variant: "destructive" });
+    postDemoEvent(embed, { type: "transfer-failed" });
     if (error instanceof ApiError && error.status === 401) {
       void queryClient.invalidateQueries({ queryKey: clipKey });
     }
@@ -152,7 +188,9 @@ function RoomView({ tag }: { tag: string }) {
     onSuccess: (_, sentText) => {
       setDraft(text => text === sentText ? "" : text);
       draftRef.current?.focus();
-      toast({ description: "Text sent to the room." });
+      if (embed) setDemoNotice("Text sent to the room.");
+      else toast({ description: "Text sent to the room." });
+      postDemoEvent(embed, { type: "text-sent" });
       void queryClient.invalidateQueries({ queryKey: clipKey });
       sync.reset();
     },
@@ -165,18 +203,23 @@ function RoomView({ tag }: { tag: string }) {
     },
     onSuccess: () => {
       handleRoomEvent({ type: "clipboardClear" });
-      toast({ description: "Clipboard cleared for this room." });
+      if (embed) setDemoNotice("Clipboard cleared.");
+      else toast({ description: "Clipboard cleared for this room." });
     },
     onError: reportError,
   });
 
   async function copy(text: string, expiresAt?: number) {
-    if (expiresAt && expiresAt <= Date.now()) return;
+    if (expiresAt && expiresAt <= Date.now()) return false;
     try {
       await navigator.clipboard.writeText(text);
-      toast({ description: "Copied to clipboard." });
+      if (embed) setDemoNotice("Copied to clipboard.");
+      else toast({ description: "Copied to clipboard." });
+      return true;
     } catch {
-      toast({ description: "Copy was blocked. Select and copy the text manually.", variant: "destructive" });
+      if (embed) setDemoNotice("Text selected. Use Copy on your device.");
+      else toast({ description: "Copy was blocked. Select and copy the text manually.", variant: "destructive" });
+      return false;
     }
   }
 
@@ -206,6 +249,72 @@ function RoomView({ tag }: { tag: string }) {
   const connectionText = isConnected
     ? userCount + (userCount === 1 ? " device connected" : " devices connected")
     : status === "full" ? "Live room full" : status === "reconnecting" ? "Reconnecting…" : "Connecting…";
+
+  const ended = roomClosed || (clipQuery.error instanceof ApiError && clipQuery.error.status === 404);
+  const demoState: Extract<DemoEvent, { type: "status" }>["state"] = ended ? "ended"
+    : locked || (!ready && clipQuery.isError) ? "unavailable"
+    : isConnected ? "connected" : status === "reconnecting" || status === "full" ? "reconnecting" : "connecting";
+  const peer = isConnected && userCount > 1;
+  const parentOrigin = embed?.parentOrigin;
+  const device = embed?.device;
+  const embedRef = useRef(embed);
+  useEffect(() => {
+    const options = embedRef.current;
+    if (options) postDemoEvent(options, { type: "app-ready" });
+  }, []);
+  useEffect(() => {
+    const options = embedRef.current;
+    if (!options || !parentOrigin || !device) return;
+    function sendStatus() { postDemoEvent(options, { type: "status", state: demoState, peer }); }
+    function onMessage(event: MessageEvent) {
+      const command = options && readDemoCommand(event, options);
+      if (!command) return;
+      switch (command.type) {
+        case "load-sample-text":
+          setDraft(SAMPLE_TEXT);
+          setShowFileSharing(false);
+          break;
+        case "prepare-sample-file":
+          setSampleRequest(value => value + 1);
+          setShowFileSharing(true);
+          break;
+        case "show-text":
+          setShowFileSharing(false);
+          break;
+        case "show-files":
+          setShowFileSharing(true);
+          break;
+        case "request-status":
+          sendStatus();
+          break;
+        case "reset-view":
+          setDraft("");
+          setSampleRequest(0);
+          setViewVersion(value => value + 1);
+          setDemoNotice("");
+          setShowFileSharing(false);
+          break;
+      }
+    }
+    sendStatus();
+    if (hadPeer.current !== peer) postDemoEvent(options, { type: peer ? "peer-connected" : "peer-disconnected" });
+    hadPeer.current = peer;
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [demoState, peer, parentOrigin, device]);
+
+  if (embed) {
+    return <EmbeddedRoom
+      device={embed.device} code={tag.slice(-4)} status={{ type: "status", state: demoState, peer }}
+      draft={draft} setDraft={setDraft} clips={visibleClips} showingFiles={showFileSharing}
+      showFiles={setShowFileSharing} busy={busy} alert={demoNotice} arrival={arrival}
+      send={() => { if (!busy && isConnected && draft.trim()) { setArrival(0); sync.mutate(draft); } }}
+      clear={() => clear.mutate()} copy={clip => copy(clip.content, expiry(clip))}
+      retry={() => { void clipQuery.refetch(); setReconnectKey(value => value + 1); }}
+      files={<EnhancedFileUpload key={viewVersion} tag={tag} accessToken={accessToken}
+        embedded sampleRequest={sampleRequest} onNotice={setDemoNotice} onDemoEvent={event => postDemoEvent(embed, event)} />}
+    />;
+  }
 
   return (
     <div className="min-h-screen relative overflow-hidden theme-transition">

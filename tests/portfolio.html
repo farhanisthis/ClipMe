@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ClipMe portfolio integration preview</title>
+  <style>
+    body{font:15px system-ui;margin:16px;background:#0d1424;color:#eef3ff}
+    h1{font-size:21px;margin:0 0 8px} fieldset{border:1px solid #405178;margin:0 0 12px;padding:6px}
+    button,select{margin:3px;padding:5px 8px} .frames{display:flex;gap:12px;align-items:start;flex-wrap:wrap}
+    .device{border:1px solid #576689;border-radius:12px;background:#17213a;padding:6px;margin:0}
+    iframe{display:block;border:0;border-radius:7px;background:#111a2d} figcaption{margin:4px 2px;font-weight:600}
+  </style>
+</head>
+<body>
+  <h1>ClipMe portfolio integration preview</h1>
+  <p id="state" role="status">Starting the temporary room…</p>
+  <fieldset>
+    <legend>Demo controls</legend>
+    <label>Device <select id="device"><option value="mobile">Phone</option><option value="desktop">Laptop</option></select></label>
+    <button id="text" disabled>Load sample text</button>
+    <button id="file" disabled>Prepare sample file</button>
+    <button id="reset" disabled>Reset demo</button>
+    <button id="retry" hidden>Retry setup</button>
+  </fieldset>
+  <div class="frames">
+    <figure class="device"><figcaption>Phone</figcaption><iframe id="mobile" title="ClipMe phone" width="320" height="640" sandbox="allow-scripts allow-same-origin allow-downloads" referrerpolicy="no-referrer"></iframe></figure>
+    <figure class="device"><figcaption>Laptop</figcaption><iframe id="desktop" title="ClipMe laptop" width="800" height="500" sandbox="allow-scripts allow-same-origin allow-downloads" referrerpolicy="no-referrer"></iframe></figure>
+  </div>
+<script type="module">
+const backend = "http://127.0.0.1:5178";
+const channel = "clipme-demo/v1";
+const el = id => document.getElementById(id);
+const frames = { mobile: el("mobile"), desktop: el("desktop") };
+const buttons = [el("text"), el("file"), el("reset")];
+const statuses = new Map();
+let session;
+let starting = false;
+
+function send(device, type) {
+  frames[device].contentWindow.postMessage({ channel, type, sessionId: session?.id }, backend);
+}
+
+window.addEventListener("message", event => {
+  const data = event.data;
+  if (event.origin !== backend || !data || data.channel !== channel || data.sessionId !== session?.id ||
+      (data.device !== "mobile" && data.device !== "desktop") ||
+      event.source !== frames[data.device].contentWindow) return;
+  if (data.type === "app-ready") send(data.device, "request-status");
+  if (data.type !== "status" || starting) return;
+  statuses.set(data.device, data);
+  const values = [...statuses.values()];
+  const connected = values.filter(status => status.state === "connected").length;
+  el("state").textContent = values.some(status => status.state === "ended")
+    ? "Session ended. Reset the demo."
+    : connected === 2 && values.every(status => status.peer) ? "Both devices connected"
+    : "Waiting for the room · " + connected + " of 2 devices connected";
+});
+
+async function initialize(reset = false) {
+  if (starting) return;
+  starting = true;
+  buttons.forEach(button => button.disabled = true);
+  el("retry").hidden = true;
+  el("state").textContent = "Opening a temporary room. If the server is waking up, this may take a minute…";
+  const base = backend + "/api/demo/sessions";
+  try {
+    let response = await fetch(reset && session ? base + "/" + session.id + "/reset" : base, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(reset && session ? { resetToken: session.resetToken } : {}),
+      credentials: "omit", signal: AbortSignal.timeout(85_000),
+    });
+    if (reset && response.status === 404) {
+      response = await fetch(base, { method:"POST", headers:{"Content-Type":"application/json"}, body:"{}", credentials:"omit", signal:AbortSignal.timeout(85_000) });
+    }
+    if (!response.ok || !response.headers.get("content-type")?.includes("application/json")) throw new Error("Demo setup unavailable.");
+    session = await response.json();
+    statuses.clear();
+    for (const device of ["mobile", "desktop"]) {
+      const frameUrl = new URL(session.frames[device], backend);
+      if (frameUrl.origin !== backend) throw new Error("Unexpected iframe origin.");
+      frames[device].src = frameUrl.href;
+    }
+    buttons.forEach(button => button.disabled = false);
+    el("state").textContent = "Connecting both devices…";
+  } catch {
+    el("state").textContent = "The demo could not start. Check that ClipMe is running and try again.";
+    el("retry").hidden = false;
+  } finally {
+    starting = false;
+  }
+}
+
+el("text").onclick = () => send(el("device").value, "load-sample-text");
+el("file").onclick = () => send(el("device").value, "prepare-sample-file");
+el("reset").onclick = () => void initialize(true);
+el("retry").onclick = () => void initialize(!!session);
+void initialize();
+</script>
+</body>
+</html>

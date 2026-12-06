@@ -10,6 +10,7 @@ import {
 } from "@shared/schema";
 import { randomUUID } from "crypto";
 import { CONTENT_TTL_MS, MAX_FILE_MIB, MAX_ROOM_FILE_MIB, MAX_ROOM_FILES, MEBIBYTE } from "@shared/room";
+import { DEMO_FILE_COUNT, DEMO_FILE_MIB, DEMO_ROOM, DEMO_ROOM_FILE_MIB } from "@shared/demo";
 import bcrypt from "bcryptjs";
 
 export class StorageError extends Error {
@@ -108,12 +109,15 @@ export class MemStorage implements IStorage {
     insertClipboard: InsertClipboard
   ): Promise<Clipboard> {
     const existing = this.clipboards.get(insertClipboard.tag);
+    const room = this.findRoom(insertClipboard.tag);
+    if (DEMO_ROOM.test(insertClipboard.tag) && !room) throw new StorageError(404, "Demo session ended.");
+    const roomExpiry = room?.expiresAt?.getTime() ?? Infinity;
     const clipboard: Clipboard = {
       id: existing?.id || randomUUID(),
       tag: insertClipboard.tag,
       content: insertClipboard.content,
       updatedAt: new Date(),
-      expiresAt: new Date(Date.now() + CONTENT_TTL_MS),
+      expiresAt: new Date(Math.min(Date.now() + CONTENT_TTL_MS, roomExpiry)),
     };
     this.clipboards.set(insertClipboard.tag, clipboard);
     return clipboard;
@@ -236,9 +240,14 @@ export class MemStorage implements IStorage {
   async storeFile(tag: string, file: Express.Multer.File): Promise<FileMetadata> {
     const roomTag = tag.toUpperCase();
     const now = Date.now();
+    const demo = DEMO_ROOM.test(roomTag);
+    const room = this.findRoom(roomTag);
+    if (demo && !room) throw new StorageError(404, "Demo session ended.");
+    const roomExpiry = room?.expiresAt?.getTime() ?? Infinity;
     let totalSize = 0;
     let fileCount = 0;
     this.files.forEach((_, key) => {
+      if (DEMO_ROOM.test(key) !== demo) return;
       for (const existing of this.activeFiles(key, now)) {
         totalSize += existing.size;
         fileCount++;
@@ -247,13 +256,14 @@ export class MemStorage implements IStorage {
 
     const existingFiles = this.files.get(roomTag) || [];
     const roomTotal = existingFiles.reduce((total, item) => total + item.size, 0);
-    if (file.size > MAX_FILE_MIB * MEBIBYTE) {
+    if (file.size > (demo ? DEMO_FILE_MIB : MAX_FILE_MIB) * MEBIBYTE) {
       throw new StorageError(413, "File exceeds the upload size limit.");
     }
-    if (roomTotal + file.size > MAX_ROOM_FILE_MIB * MEBIBYTE || existingFiles.length >= MAX_ROOM_FILES) {
+    if (roomTotal + file.size > (demo ? DEMO_ROOM_FILE_MIB : MAX_ROOM_FILE_MIB) * MEBIBYTE
+      || existingFiles.length >= (demo ? DEMO_FILE_COUNT : MAX_ROOM_FILES)) {
       throw new StorageError(413, "Room file quota reached. Remove a file or wait for one to expire.");
     }
-    if (totalSize + file.size > 240 * MEBIBYTE || fileCount >= 480) {
+    if (totalSize + file.size > (demo ? 32 : 240) * MEBIBYTE || fileCount >= (demo ? 96 : 480)) {
       throw new StorageError(503, "Temporary file storage is full. Try again after some files expire.");
     }
     const fileMetadata: FileMetadata = {
@@ -264,7 +274,7 @@ export class MemStorage implements IStorage {
       size: file.size,
       buffer: file.buffer,
       uploadedAt: new Date(now),
-      expiresAt: new Date(now + CONTENT_TTL_MS),
+      expiresAt: new Date(Math.min(now + CONTENT_TTL_MS, roomExpiry)),
     };
     existingFiles.push(fileMetadata);
     this.files.set(roomTag, existingFiles);

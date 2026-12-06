@@ -4,6 +4,8 @@ import { z } from "zod";
 import type { Clipboard, Room } from "@shared/schema";
 import { MAX_CLIP_LENGTH, MAX_FILE_MIB, MEBIBYTE, ROOM_TAG, type RoomEvent } from "@shared/room";
 import { storage, StorageError, type FileMetadata } from "./storage";
+import { DEMO_FILE_MIB, DEMO_ROOM } from "@shared/demo";
+import { demoDevice, limitDemoWrite } from "./demo";
 import { acceptsRoomToken, canEnterRoom, issueRoomToken } from "./room-access";
 
 const passwordSchema = z.string().min(1).refine(password => Buffer.byteLength(password) <= 72, {
@@ -16,16 +18,23 @@ const roomInput = z.object({
   maxUsers: z.number().int().min(1).max(50).default(10),
 }).refine(data => !data.isLocked || !!data.password, { message: "A locked room needs a password." });
 
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: MAX_FILE_MIB * MEBIBYTE + 1, parts: 2, files: 1, fields: 0 },
-}).single("file");
+function uploadFor(maxMiB: number) {
+  return multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: maxMiB * MEBIBYTE + 1, parts: 2, files: 1, fields: 0 },
+  }).single("file");
+}
+const upload = uploadFor(MAX_FILE_MIB);
+const demoUpload = uploadFor(DEMO_FILE_MIB);
 
 let activeUploads = 0;
-function readUpload(req: Request, res: Response): Promise<void> {
+let activeDemoUploads = 0;
+function readUpload(req: Request, res: Response, isDemo: boolean): Promise<void> {
   return new Promise((resolve, reject) => {
-    upload(req, res, error => {
-      if (error) reject(error);
+    (isDemo ? demoUpload : upload)(req, res, error => {
+      if (isDemo && error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE") {
+        reject(new StorageError(413, "Demo files are limited to " + DEMO_FILE_MIB + " MiB."));
+      } else if (error) reject(error);
       else resolve();
     });
   });
@@ -85,6 +94,14 @@ async function getRoom(req: Request): Promise<Room> {
 }
 
 async function requireAccess(req: Request, createIfMissing = false): Promise<Room> {
+  const rawTag = req.params.tag?.toUpperCase();
+  if (rawTag && DEMO_ROOM.test(rawTag)) {
+    const room = await storage.getRoom(rawTag);
+    if (!room) throw new StorageError(404, "Demo session ended. Reset the demo to start again.");
+    if (!demoDevice(room, req.get("x-room-access"))) throw new StorageError(401, "Demo access could not be verified.");
+    if (req.method !== "GET" && req.method !== "HEAD") limitDemoWrite(room.tag);
+    return room;
+  }
   const tag = roomTag(req);
   let room = await storage.getRoom(tag);
   if (!room && createIfMissing) {
@@ -189,14 +206,17 @@ export function registerRoutes(
 
   app.get("/api/clip/:tag", route(async (req, res) => {
     const room = await requireAccess(req, true);
-    res.json(describeClip(await storage.getClipboard(room.tag)));
+    const clip = describeClip(await storage.getClipboard(room.tag));
+    res.json(DEMO_ROOM.test(room.tag) ? { ...clip, roomExpiresAt: room.expiresAt } : clip);
   }));
 
   app.post("/api/clip/:tag", route(async (req, res) => {
     const { content } = z.object({ content: z.string().max(MAX_CLIP_LENGTH) }).parse(req.body);
     const room = await requireAccess(req, true);
     const clip = await storage.createOrUpdateClipboard({ tag: room.tag, content });
-    broadcast(room, { type: content ? "clipboardUpdate" : "clipboardClear" });
+    broadcast(room, content
+      ? { type: "clipboardUpdate", actor: demoDevice(room, req.get("x-room-access")) }
+      : { type: "clipboardClear" });
     res.json({ ...describeClip(clip), tag: room.tag, message: "Content saved successfully" });
   }));
 
@@ -209,17 +229,24 @@ export function registerRoutes(
 
   app.post("/api/upload/:tag", route(async (req, res) => {
     const room = await requireAccess(req, true);
-    if (activeUploads >= 4) throw new StorageError(503, "Uploads are busy. Try again shortly.");
-    activeUploads++;
+    const isDemo = DEMO_ROOM.test(room.tag);
+    if (isDemo ? activeDemoUploads >= 2 : activeUploads >= 4) {
+      throw new StorageError(503, "Uploads are busy. Try again shortly.");
+    }
+    if (isDemo) activeDemoUploads++;
+    else activeUploads++;
     try {
-      await readUpload(req, res);
+      await readUpload(req, res, isDemo);
       if (!req.file) throw new StorageError(400, "Choose a file to upload.");
       if ((await storage.getRoom(room.tag))?.id !== room.id) throw new StorageError(404, "Room no longer exists.");
       const file = await storage.storeFile(room.tag, req.file);
-      broadcast(room, { type: "filesChanged" });
+      broadcast(room, isDemo
+        ? { type: "filesChanged", action: "upload", actor: demoDevice(room, req.get("x-room-access")) }
+        : { type: "filesChanged" });
       res.json({ ...describeFile(file), message: "File uploaded successfully" });
     } finally {
-      activeUploads--;
+      if (isDemo) activeDemoUploads--;
+      else activeUploads--;
     }
   }));
 

@@ -5,6 +5,8 @@ import { WebSocket, WebSocketServer } from "ws";
 import { ZodError } from "zod";
 import type { Room } from "@shared/schema";
 import { MAX_FILE_MIB, ROOM_TAG, type RoomEvent } from "@shared/room";
+import { DEMO_ROOM, type DemoDevice } from "@shared/demo";
+import { cleanupDemos, demoDevice, registerDemo } from "./demo";
 import { canEnterRoom } from "./room-access";
 import { registerRoutes } from "./routes";
 import { setupVite, serveStatic, log } from "./vite";
@@ -15,6 +17,7 @@ const server = createServer({ requestTimeout: 120_000 }, app);
 const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 });
 const roomConnections = new Map<string, Set<WebSocket>>();
 const socketRooms = new Map<WebSocket, Room>();
+const socketDevices = new WeakMap<WebSocket, DemoDevice>();
 const awaitingPong = new Set<WebSocket>();
 
 app.use("/api", (_req, res, next) => {
@@ -41,6 +44,7 @@ function closeRoom(room: Room) {
   });
 }
 
+registerDemo(app, closeRoom);
 registerRoutes(app, broadcast, closeRoom);
 app.use("/api", (_req, res) => res.status(404).json({ message: "API route not found." }));
 
@@ -74,7 +78,7 @@ wss.on("connection", ws => {
     try {
       const data = JSON.parse(message.toString());
       const tag = typeof data?.room === "string" ? data.room.toUpperCase() : "";
-      if (data?.type !== "join" || !ROOM_TAG.test(tag)) {
+      if (data?.type !== "join" || (!ROOM_TAG.test(tag) && !DEMO_ROOM.test(tag))) {
         ws.close(1008, "Invalid room");
         return;
       }
@@ -83,12 +87,22 @@ wss.on("connection", ws => {
         ws.close(4404, "Room closed");
         return;
       }
-      if (!canEnterRoom(room, data.accessToken)) {
+      const actor = demoDevice(room, data.accessToken);
+      if (DEMO_ROOM.test(tag) ? !actor : !canEnterRoom(room, data.accessToken)) {
         ws.close(4401, "Room password required");
         return;
       }
       if (ws.readyState !== WebSocket.OPEN) return;
       const sockets = roomConnections.get(room.id) ?? new Set<WebSocket>();
+      if (actor) {
+        sockets.forEach(previous => {
+          if (socketDevices.get(previous) !== actor) return;
+          sockets.delete(previous);
+          socketRooms.delete(previous);
+          previous.close(4410, "Device replaced");
+        });
+        socketDevices.set(ws, actor);
+      }
       if (sockets.size >= (room.maxUsers ?? 10)) {
         ws.close(4409, "Room is full");
         return;
@@ -164,7 +178,10 @@ async function start() {
   const port = Number(process.env.PORT ?? 5000);
   server.listen(port, () => log("serving on port " + port));
 
-  const cleanup = setInterval(() => storage.cleanup(), 20_000);
+  const cleanup = setInterval(() => {
+    storage.cleanup();
+    cleanupDemos();
+  }, 20_000);
   function shutdown() {
     clearInterval(cleanup);
     clearInterval(heartbeat);
